@@ -84,6 +84,52 @@ MSG_AUDIO_TEXTO = (
 # Limite de caracteres por mensagem de texto no WhatsApp.
 LIMITE_TEXTO = 4096
 
+# Páginas públicas exigidas pela Meta para publicar o app (Política de
+# Privacidade e Exclusão de Dados). Servidas pelo próprio webhook em
+# /privacidade e /exclusao-de-dados.
+PAGINA_PRIVACIDADE = '''<!DOCTYPE html>
+<html lang="pt-BR">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Política de Privacidade — Renata | Banda Di Fernandez</title>
+<style>body{font-family:system-ui,Arial,sans-serif;max-width:720px;margin:40px auto;padding:0 20px;line-height:1.6;color:#222}h1{font-size:1.5em}h2{font-size:1.15em;margin-top:1.4em}</style>
+</head>
+<body>
+<h1>Política de Privacidade — Renata (Assistente Virtual da Banda Di Fernandez)</h1>
+<p><strong>Última atualização:</strong> 10 de dezembro de 2026.</p>
+<p>A Renata é a assistente virtual de atendimento da <strong>Banda Di Fernandez</strong> (Camaragibe/PE), que atende pelo WhatsApp Business <strong>(81) 99818-8297</strong>. Esta política explica quais dados coletamos quando você conversa com a Renata e como eles são usados, conforme a Lei Geral de Proteção de Dados (Lei nº 13.709/2018 — LGPD).</p>
+<h2>1. Dados que coletamos</h2>
+<p>Quando você envia uma mensagem para o WhatsApp da banda, coletamos: seu número de telefone, seu nome (quando informado ou exibido no WhatsApp) e o conteúdo das mensagens que você envia (texto e áudio), incluindo as informações do evento que você deseja contratar (data, local, tipo de evento e demais detalhes).</p>
+<h2>2. Para que usamos os dados</h2>
+<p>Usamos esses dados para: responder à sua solicitação de orçamento, verificar a disponibilidade da banda, preparar a proposta do seu evento e encaminhar sua solicitação à produção da banda, que continua o atendimento e a negociação.</p>
+<h2>3. Compartilhamento</h2>
+<p>Não vendemos seus dados. Eles são compartilhados apenas com a Meta/WhatsApp, como parte do funcionamento do serviço de mensagens, e com a equipe de produção da Banda Di Fernandez, para dar continuidade ao seu atendimento.</p>
+<h2>4. Retenção</h2>
+<p>Mantemos os dados da conversa enquanto sua solicitação estiver ativa e pelo período necessário aos registros comerciais da banda. Você pode pedir a exclusão a qualquer momento (veja a página de <a href="/exclusao-de-dados">Exclusão de Dados</a>).</p>
+<h2>5. Seus direitos</h2>
+<p>Nos termos da LGPD, você pode solicitar acesso, correção ou exclusão dos seus dados, bem como informações sobre como eles são tratados.</p>
+<h2>6. Contato</h2>
+<p>Para qualquer questão sobre esta política ou sobre seus dados, fale com a gente pelo WhatsApp <strong>(81) 99818-8297</strong>.</p>
+</body>
+</html>'''
+
+PAGINA_EXCLUSAO_DADOS = '''<!DOCTYPE html>
+<html lang="pt-BR">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Exclusão de Dados — Renata | Banda Di Fernandez</title>
+<style>body{font-family:system-ui,Arial,sans-serif;max-width:720px;margin:40px auto;padding:0 20px;line-height:1.6;color:#222}h1{font-size:1.5em}h2{font-size:1.15em;margin-top:1.4em}</style>
+</head>
+<body>
+<h1>Exclusão de Dados — Renata (Assistente Virtual da Banda Di Fernandez)</h1>
+<p>Se você conversou com a Renata pelo WhatsApp da Banda Di Fernandez e quer que seus dados sejam excluídos, siga as instruções abaixo.</p>
+<h2>Como solicitar a exclusão</h2>
+<p>Envie uma mensagem para o WhatsApp <strong>(81) 99818-8297</strong> com o texto <strong>“Excluir meus dados”</strong>. Você também pode pedir a exclusão durante qualquer conversa com a Renata.</p>
+<h2>O que acontece depois</h2>
+<p>Após receber sua solicitação, excluiremos os dados da sua conversa e o registro da sua solicitação em até 15 dias, e confirmaremos a exclusão por mensagem. Dados que precisem ser mantidos por obrigação legal ou fiscal (por exemplo, registros de eventos já contratados) serão mantidos apenas pelo prazo exigido em lei.</p>
+<h2>Política de Privacidade</h2>
+<p>Para saber quais dados coletamos e como os usamos, veja a <a href="/privacidade">Política de Privacidade</a>.</p>
+</body>
+</html>'''
+
 # Nomes de variáveis de ambiente (têm precedência sobre o config.json).
 ENV_MAP = {
     "RENATA_VERIFY_TOKEN": "verify_token",
@@ -476,6 +522,12 @@ def criar_handler(nucleo, cfg, log):
                 else:
                     log.warning("Verificação do webhook recusada (token inválido).")
                     self._responder(403, "Forbidden")
+            elif url.path == "/privacidade":
+                self._responder(200, PAGINA_PRIVACIDADE,
+                                "text/html; charset=utf-8")
+            elif url.path == "/exclusao-de-dados":
+                self._responder(200, PAGINA_EXCLUSAO_DADOS,
+                                "text/html; charset=utf-8")
             elif url.path == "/health":
                 self._responder(200, json.dumps({
                     "status": "ok",
