@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: renata-webhook
+    env: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: python3 api/webhook.py --port $PORT
+    envVars:
+      - key: RENATA_HOST
+        value: 0.0.0.0
+      # As demais variáveis RENATA_* (VERIFY_TOKEN, APP_SECRET,
+      # ACCESS_TOKEN, PHONE_NUMBER_ID, DRY_RUN, MODO_TESTE etc.)
+      # são configuradas no painel do Render (Environment), NÃO aqui.
