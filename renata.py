@@ -776,6 +776,17 @@ def extrair(texto, referencia=None):
                 out["horario"] = "%02d:00" % h
                 out["horario_aproximado"] = True
 
+    # RENATA V2.2.1 — horário "pelado": "20h" sozinho (resposta direta à
+    # pergunta do horário, sem "às" nem "umas"). Só vale N >= 4: "2h"/"3h"
+    # são duração, não hora — e a duração só aceita 1–3. Sem isso, "20h"
+    # não era reconhecido e a Renata repetia a pergunta do horário
+    # (validação ao vivo 11/12/2026: "20h" → "Só pra eu anotar: a que
+    # horas começa o show?").
+    if "horario" not in out:
+        m = re.search(r"\b(\d{1,2})\s*h\b", t)
+        if m and 4 <= int(m.group(1)) <= 23:
+            out["horario"] = "%02d:00" % int(m.group(1))
+
     # --- duração (procurar todas as ocorrências: "20h" é horário, não duração) ---
     for m in re.finditer(
             r"(\d+(?:[,.]\d+)?)\s*(?:horas|hora|h)\b\s*(?:e\s*(?:meia|30|minutos?))?", t):
