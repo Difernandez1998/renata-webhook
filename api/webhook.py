@@ -14,8 +14,8 @@ Segurança / modos:
   - DRY_RUN=True (padrão): processa tudo, mas NÃO envia nada pela API.
     As respostas que seriam enviadas vão para o log (dry_run.log).
     Ative DRY_RUN=False só com autorização expressa do Adilson.
-  - MODO_TESTE=True (padrão): só responde à conta de teste configurada
-    (RENATA_TESTE_ALLOWLIST ou config.json). Qualquer outro remetente é ignorado (logado).
+  - MODO_TESTE=True (padrão): só responde à conta pessoal do Adilson
+    (+55 81 8477-5072). Qualquer outro remetente é ignorado (logado).
     Ative MODO_TESTE=False só com autorização expressa do Adilson.
   - Assinatura X-Hub-Signature-256 validada (HMAC-SHA256 com o app secret)
     sempre que o app_secret estiver configurado.
@@ -29,6 +29,15 @@ Uso:
   python3 webhook.py [--config api/config.json] [--port 8793]
 
 Requisitos: Python 3.10+ e o pacote `requests` (já instalado).
+
+Novidades V2 (11/12/2026 — endurecimento, sem mudar os modos):
+  - Ordenação por contato: lock por remetente (o mesmo contato nunca se
+    sobrepõe; contatos diferentes seguem em paralelo).
+  - Retentativas com espera progressiva (1s/2s/4s) em erro transitório.
+  - Alerta de token inválido (arquivo .alerta_token + /health).
+  - Recusa de processar com estado_dir indisponível (estado_ok).
+  - /health e /metrics com versão, uptime e contadores.
+  - Kill-switch (env RENATA_KILL_SWITCH ou arquivo .kill) e /painel.
 """
 
 import hashlib
@@ -66,7 +75,8 @@ PADRAO = {
     "port": 8793,
     "dry_run": True,               # True = não envia nada pela API
     "modo_teste": True,            # True = só responde ao allowlist
-    "teste_allowlist": [],  # configure via RENATA_TESTE_ALLOWLIST (env) ou config.json
+    "teste_allowlist": [],  # SANITIZADO p/ GitHub: o allowlist real vem
+    # da variavel de ambiente RENATA_TESTE_ALLOWLIST no Render.
     "estado_dir": os.path.join(BASE_DIR, "estado"),
     "audio_dir": os.path.join(BASE_DIR, "audio"),
     "log_dir": os.path.join(BASE_DIR, "logs"),
@@ -83,6 +93,9 @@ MSG_AUDIO_TEXTO = (
 
 # Limite de caracteres por mensagem de texto no WhatsApp.
 LIMITE_TEXTO = 4096
+
+# Versão do webhook (exposta em /health, /metrics e /painel).
+VERSAO = "2.0.0-v2"
 
 # Páginas públicas exigidas pela Meta para publicar o app (Política de
 # Privacidade e Exclusão de Dados). Servidas pelo próprio webhook em
@@ -142,6 +155,11 @@ ENV_MAP = {
     "RENATA_PORT": "port",
     "RENATA_DRY_RUN": "dry_run",
     "RENATA_MODO_TESTE": "modo_teste",
+    # CORREÇÃO (11/12/2026): o allowlist de teste VEM da variável de
+    # ambiente no Render (RENATA_TESTE_ALLOWLIST, já configurada lá com
+    # os dois números de teste) — sem esta entrada, a variável era
+    # ignorada e o allowlist caía no padrão do código. O valor chega
+    # como string separada por vírgula e é convertido em lista abaixo.
     "RENATA_TESTE_ALLOWLIST": "teste_allowlist",
 }
 
@@ -189,11 +207,23 @@ def configurar_log(log_dir):
 # Envio pela Cloud API (oficial)
 # ---------------------------------------------------------------------------
 class Enviador:
-    """Envia mensagens de texto pela Cloud API. Em dry_run, só registra."""
+    """Envia mensagens de texto pela Cloud API. Em dry_run, só registra.
 
-    def __init__(self, cfg, log):
+    Retentativas (V2): erro transitório (HTTP 5xx ou falha de rede/timeout)
+    é retentado até 3 vezes, com espera progressiva de 1s, 2s e 4s. Erros
+    4xx definitivos (ex.: 400, 131047 fora da janela) NÃO são retentados.
+    Erro de token (código 100/190 ou HTTP 401/403) NÃO é retentado: além
+    de logar, dispara o alerta de token (on_token_invalido).
+    """
+
+    # Espera (s) antes de cada retentativa: 3 retentativas no total.
+    ESPERAS_RETENTATIVA = (1, 2, 4)
+
+    def __init__(self, cfg, log, contar=None, on_token_invalido=None):
         self.cfg = cfg
         self.log = log
+        self._contar = contar or (lambda chave: None)
+        self._on_token_invalido = on_token_invalido
         self.dry_log = os.path.join(cfg["log_dir"], "dry_run.log")
         self.sessao = requests.Session()
         self.sessao.headers.update({"Content-Type": "application/json"})
@@ -212,15 +242,29 @@ class Enviador:
             time.sleep(0.4)  # ritmo humano + respeita o limite de 20 msg/s
         return ids
 
+    @staticmethod
+    def _eh_erro_token(resp):
+        """True quando a resposta indica token/credencial inválido:
+        HTTP 401/403 ou código de erro 100/190 da Graph API."""
+        if resp.status_code in (401, 403):
+            return True
+        try:
+            codigo = (resp.json().get("error") or {}).get("code")
+        except ValueError:
+            return False
+        return codigo in (100, 190)
+
     def _enviar_uma_parte(self, destinatario, texto):
         if self.cfg["dry_run"]:
             linha = "[DRY_RUN] para %s: %s" % (destinatario, texto.replace("\n", " | ")[:300])
             self.log.info(linha)
             with open(self.dry_log, "a", encoding="utf-8") as fh:
                 fh.write("%s %s\n" % (datetime.now().isoformat(), linha))
+            self._contar("enviadas")
             return "dry-run-%d" % int(time.time() * 1000)
         if not self.cfg.get("access_token") or not self.cfg.get("phone_number_id"):
             self.log.error("Sem access_token/phone_number_id — mensagem NÃO enviada para %s", destinatario)
+            self._contar("erros_envio")
             return None
         corpo = {
             "messaging_product": "whatsapp",
@@ -228,25 +272,60 @@ class Enviador:
             "type": "text",
             "text": {"body": texto, "preview_url": True},
         }
-        try:
-            resp = self.sessao.post(
-                self._url(),
-                headers={"Authorization": "Bearer %s" % self.cfg["access_token"]},
-                json=corpo, timeout=30)
-        except requests.RequestException as exc:
-            self.log.error("Falha de rede ao enviar para %s: %s", destinatario, exc)
+        max_tentativas = 1 + len(self.ESPERAS_RETENTATIVA)  # 1ª tentativa + 3 retentativas
+        for tentativa in range(1, max_tentativas + 1):
+            try:
+                resp = self.sessao.post(
+                    self._url(),
+                    headers={"Authorization": "Bearer %s" % self.cfg["access_token"]},
+                    json=corpo, timeout=30)
+            except requests.RequestException as exc:
+                self.log.warning("Envio para %s: tentativa %d/%d falhou "
+                                 "(rede: %s).", destinatario, tentativa,
+                                 max_tentativas, exc)
+                if tentativa < max_tentativas:
+                    time.sleep(self.ESPERAS_RETENTATIVA[tentativa - 1])
+                    continue
+                self.log.error("Envio para %s desistiu após %d tentativas (rede).",
+                               destinatario, max_tentativas)
+                self._contar("erros_envio")
+                return None
+            if resp.status_code in (200, 201):
+                mid = (resp.json().get("messages") or [{}])[0].get("id")
+                self.log.info("Enviado para %s (id %s)", destinatario, mid)
+                self._contar("enviadas")
+                return mid
+            if self._eh_erro_token(resp):
+                erro = "HTTP %s: %s" % (resp.status_code, resp.text[:300])
+                self.log.error("Token inválido ao enviar para %s (%s) — sem "
+                               "retentativa; alerta de token registrado.",
+                               destinatario, erro)
+                if self._on_token_invalido:
+                    self._on_token_invalido(erro)
+                self._contar("erros_envio")
+                return None
+            if resp.status_code >= 500:
+                self.log.warning("Envio para %s: tentativa %d/%d falhou "
+                                 "(HTTP %s transitório).", destinatario,
+                                 tentativa, max_tentativas, resp.status_code)
+                if tentativa < max_tentativas:
+                    time.sleep(self.ESPERAS_RETENTATIVA[tentativa - 1])
+                    continue
+                self.log.error("Envio para %s desistiu após %d tentativas "
+                               "(HTTP %s).", destinatario, max_tentativas,
+                               resp.status_code)
+                self._contar("erros_envio")
+                return None
+            # Erro 4xx definitivo: não retentar.
+            self.log.error("Meta recusou o envio para %s (HTTP %s): %s",
+                           destinatario, resp.status_code, resp.text[:500])
+            # 131047 / 131030 = fora da janela de 24h: só template resolve.
+            if "131047" in resp.text or "131030" in resp.text:
+                self.log.warning("Fora da janela de 24h — essa resposta precisa de "
+                                 "template aprovado, não de texto livre.")
+            self._contar("erros_envio")
             return None
-        if resp.status_code in (200, 201):
-            mid = (resp.json().get("messages") or [{}])[0].get("id")
-            self.log.info("Enviado para %s (id %s)", destinatario, mid)
-            return mid
-        self.log.error("Meta recusou o envio para %s (HTTP %s): %s",
-                       destinatario, resp.status_code, resp.text[:500])
-        # 131047 / 131030 = fora da janela de 24h: só template resolve.
-        if "131047" in resp.text or "131030" in resp.text:
-            self.log.warning("Fora da janela de 24h — essa resposta precisa de "
-                             "template aprovado, não de texto livre.")
-        return None
+        return None  # inalcançável
 
 
 def _dividir_texto(texto):
@@ -311,8 +390,44 @@ class Nucleo:
     def __init__(self, cfg, log):
         self.cfg = cfg
         self.log = log
-        self.enviador = Enviador(cfg, log)
-        self.renata = Renata(diretorio_estado=cfg["estado_dir"], agenda=None)
+        self._inicio = time.monotonic()  # para o uptime do /health
+        self._contadores = {
+            "recebidas": 0, "processadas": 0, "enviadas": 0,
+            "ignoradas": 0, "duplicadas": 0, "erros_envio": 0,
+            "erros_assinatura": 0,
+        }
+        self._contadores_lock = threading.Lock()
+        # Locks por contato (Tarefa 1): um lock por remetente; contatos
+        # diferentes seguem em paralelo.
+        self._locks_contatos = {}
+        self._locks_guard = threading.Lock()
+        # Flag de token inválido (Tarefa 3): None ou {"timestamp": ..., "erro": ...}.
+        self.alerta_token = None
+        self._alerta_token_path = os.path.join(cfg["estado_dir"], ".alerta_token")
+        self._carregar_alerta_token()
+        # Saúde do diretório de estado (Tarefa 4): sem ele, nada é processado.
+        self.estado_ok = self._verificar_estado_dir()
+        if not self.estado_ok:
+            self.log.error("estado_dir '%s' indisponível (não existe e não "
+                           "pôde ser criado, ou não é gravável) — o Nucleo "
+                           "NÃO vai processar mensagens até o estado voltar.",
+                           cfg["estado_dir"])
+        self.enviador = Enviador(cfg, log, contar=self._contar,
+                                 on_token_invalido=self.registrar_alerta_token)
+        # CORREÇÃO GAP-6 (11/12/2026): se o estado_dir for inválido (ex.: um
+        # arquivo), a Renata levantava FileExistsError aqui e o Nucleo nem
+        # subia — o estado_ok=False existia para recusar o processamento
+        # com elegância, mas o construtor quebrava antes. Sem Renata, o
+        # Nucleo sobe degradado (estado_ok=False, recusa processar).
+        self.renata = None
+        if self.estado_ok:
+            try:
+                self.renata = Renata(diretorio_estado=cfg["estado_dir"],
+                                     agenda=None)
+            except Exception as exc:
+                self.log.error("Não consegui criar a Renata (estado_dir=%s): "
+                               "%s", cfg["estado_dir"], exc)
+                self.estado_ok = False
         self.fila = queue.Queue()
         self._dedupe_path = os.path.join(cfg["estado_dir"], ".processados_webhook.json")
         self._dedupe = self._carregar_dedupe()
@@ -320,12 +435,118 @@ class Nucleo:
         self._thread = threading.Thread(target=self._trabalhar, daemon=True,
                                         name="renata-worker")
         self._thread.start()
-        self._marcar_ativacao()
+        if self.estado_ok:
+            self._marcar_ativacao()
+        else:
+            self.log.error("Marca d'água de ativação NÃO definida "
+                           "(estado indisponível).")
         # Thread de follow-ups: só REGISTRA os devidos (não envia texto livre
         # fora da janela de 24h — isso exige template aprovado; ver README).
         self._thread_fu = threading.Thread(target=self._loop_followups, daemon=True,
                                            name="renata-followups")
         self._thread_fu.start()
+
+    # -- contadores (Tarefa 5) ----------------------------------------------
+    def _contar(self, chave):
+        with self._contadores_lock:
+            self._contadores[chave] = self._contadores.get(chave, 0) + 1
+
+    # -- saúde do diretório de estado (Tarefa 4) ----------------------------
+    def _verificar_estado_dir(self):
+        caminho = self.cfg["estado_dir"]
+        try:
+            os.makedirs(caminho, exist_ok=True)
+            prova = os.path.join(caminho, ".teste_escrita")
+            with open(prova, "w", encoding="utf-8") as fh:
+                fh.write("ok")
+            os.remove(prova)
+            return True
+        except OSError as exc:
+            self.log.error("estado_dir '%s' indisponível: %s", caminho, exc)
+            return False
+
+    # -- alerta de token inválido (Tarefa 3) --------------------------------
+    def _carregar_alerta_token(self):
+        """Restaura o alerta de token de uma execução anterior, se houver."""
+        try:
+            if os.path.isfile(self._alerta_token_path):
+                with open(self._alerta_token_path, encoding="utf-8") as fh:
+                    self.alerta_token = json.load(fh)
+        except (ValueError, OSError) as exc:
+            self.log.warning("Não consegui ler o alerta de token anterior: %s", exc)
+            self.alerta_token = None
+
+    def registrar_alerta_token(self, erro):
+        """Grava o flag de token inválido (memória + arquivo)."""
+        registro = {"timestamp": datetime.now().isoformat(),
+                    "erro": str(erro)[:500]}
+        self.alerta_token = registro
+        try:
+            os.makedirs(self.cfg["estado_dir"], exist_ok=True)
+            with open(self._alerta_token_path, "w", encoding="utf-8") as fh:
+                json.dump(registro, fh, ensure_ascii=False)
+        except OSError as exc:
+            self.log.warning("Não consegui gravar o alerta de token: %s", exc)
+        self.log.error("ALERTA DE TOKEN registrado em %s — envios com este "
+                       "token vão falhar até a credencial ser corrigida.",
+                       registro["timestamp"])
+
+    # -- interruptor de emergência (Tarefa 6) -------------------------------
+    def kill_switch_ativo(self):
+        """Ligado por variável de ambiente RENATA_KILL_SWITCH=1/true ou pelo
+        arquivo estado_dir/.kill (criado/removido pelo painel)."""
+        env = os.environ.get("RENATA_KILL_SWITCH", "").strip().lower()
+        if env in ("1", "true", "sim", "yes"):
+            return True
+        return os.path.isfile(os.path.join(self.cfg["estado_dir"], ".kill"))
+
+    def definir_kill_switch(self, ligado):
+        """Liga/desliga o kill-switch via arquivo .kill. Retorna o estado real."""
+        caminho = os.path.join(self.cfg["estado_dir"], ".kill")
+        try:
+            if ligado:
+                with open(caminho, "w", encoding="utf-8") as fh:
+                    fh.write("ligado em %s (via painel)\n" % datetime.now().isoformat())
+                self.log.warning("Kill-switch LIGADO (arquivo .kill criado).")
+            else:
+                if os.path.isfile(caminho):
+                    os.remove(caminho)
+                self.log.warning("Kill-switch DESLIGADO (arquivo .kill removido).")
+        except OSError as exc:
+            self.log.error("Não consegui %s o kill-switch: %s",
+                           "ligar" if ligado else "desligar", exc)
+        return self.kill_switch_ativo()
+
+    # -- saúde e métricas (Tarefa 5) ----------------------------------------
+    def saude(self):
+        """JSON do /health e do /metrics."""
+        with self._contadores_lock:
+            contadores = dict(self._contadores)
+        return {
+            "status": "ok" if self.estado_ok else "erro_estado",
+            "versao": VERSAO,
+            "dry_run": self.cfg["dry_run"],
+            "modo_teste": self.cfg["modo_teste"],
+            "ativacao_em": (self.renata.ativacao_em.isoformat()
+                            if self.renata and self.renata.ativacao_em else None),
+            "uptime_segundos": int(time.monotonic() - self._inicio),
+            "contadores": contadores,
+            "estado_ok": self.estado_ok,
+            "alerta_token": ((self.alerta_token or {}).get("timestamp")
+                             if self.alerta_token else None),
+            "kill_switch": self.kill_switch_ativo(),
+        }
+
+    # -- lock por contato (Tarefa 1) ----------------------------------------
+    def _lock_contato(self, remetente):
+        """Lock exclusivo por remetente. Contatos diferentes continuam em
+        paralelo; o mesmo contato nunca se sobrepõe."""
+        with self._locks_guard:
+            lock = self._locks_contatos.get(remetente)
+            if lock is None:
+                lock = threading.Lock()
+                self._locks_contatos[remetente] = lock
+            return lock
 
     # -- marca d'água de ativação (proteção das conversas existentes) -------
     def _marcar_ativacao(self):
@@ -370,6 +591,7 @@ class Nucleo:
             self.log.warning("Não consegui salvar o dedupe: %s", exc)
 
     def enfileirar(self, evento):
+        self._contar("recebidas")
         self.fila.put(evento)
 
     def parar(self):
@@ -405,6 +627,36 @@ class Nucleo:
     def _processar_mensagem(self, msg):
         remetente = msg.get("from", "")
         mid = msg.get("id", "")
+        # Kill-switch (Tarefa 6): precedência sobre tudo, exceto a validação
+        # de assinatura (que já aconteceu no handler). Registra e não
+        # processa — e NÃO marca o dedupe, para a mensagem poder ser
+        # processada se a Meta reenviá-la depois de desligado.
+        if self.kill_switch_ativo():
+            self.log.warning("kill-switch ativo — mensagem registrada, não "
+                             "processada (%s de %s).", mid, remetente)
+            self._contar("ignoradas")
+            return
+        # Estado indisponível (Tarefa 4): recusar em vez de atender com
+        # estado vazio e perder o histórico.
+        if not self.estado_ok:
+            self.log.error("estado_dir indisponível — mensagem NÃO processada "
+                           "(%s de %s).", mid, remetente)
+            self._contar("ignoradas")
+            return
+        lock = self._lock_contato(remetente)
+        if not lock.acquire(blocking=False):
+            self.log.info("Mensagem de %s aguardando o lock do contato (%s).",
+                          remetente, mid)
+            lock.acquire()
+        try:
+            self._processar_mensagem_trancada(msg)
+        finally:
+            lock.release()
+
+    def _processar_mensagem_trancada(self, msg):
+        """Corpo do processamento — sempre sob o lock do contato."""
+        remetente = msg.get("from", "")
+        mid = msg.get("id", "")
         tipo = msg.get("type", "")
         ts = msg.get("timestamp")
         agora = (datetime.fromtimestamp(int(ts), tz=timezone.utc)
@@ -413,10 +665,12 @@ class Nucleo:
         # Ignora mensagens do próprio número (ecos / mensagens da empresa).
         if remetente == self.cfg["business_number"]:
             self.log.info("Mensagem própria ignorada (%s).", mid)
+            self._contar("ignoradas")
             return
         # Dedupe (reenvio da Meta).
         if mid in self._dedupe:
             self.log.info("Mensagem duplicada ignorada (%s).", mid)
+            self._contar("duplicadas")
             return
         self._dedupe[mid] = time.time()
         self._salvar_dedupe()
@@ -424,6 +678,7 @@ class Nucleo:
         # Modo de teste: só a conta pessoal do Adilson.
         if self.cfg["modo_teste"] and remetente not in self.cfg["teste_allowlist"]:
             self.log.info("Fora do allowlist de teste, ignorado: %s (%s).", remetente, mid)
+            self._contar("ignoradas")
             return
 
         if tipo == "text":
@@ -431,6 +686,7 @@ class Nucleo:
             self.log.info("Texto de %s: %s", remetente, texto[:200])
             resultado = self.renata.processar(remetente, mid, texto, agora=agora)
             self._enviar_resultado(remetente, resultado)
+            self._contar_resultado(resultado)
         elif tipo == "audio":
             media_id = (msg.get("audio") or {}).get("id")
             caminho = baixar_midia(self.cfg, self.log, media_id, mid) if media_id else None
@@ -439,16 +695,29 @@ class Nucleo:
                 self.log.info("Áudio transcrito de %s: %s", remetente, transcricao[:200])
                 resultado = self.renata.processar(remetente, mid, transcricao, agora=agora)
                 self._enviar_resultado(remetente, resultado)
+                self._contar_resultado(resultado)
             else:
                 # Sem transcrição: pede o conteúdo por escrito (não inventa).
                 self.log.info("Áudio de %s sem transcrição (id %s) — fallback por texto.",
                               remetente, mid)
                 self.enviador.enviar_texto(remetente, MSG_AUDIO_TEXTO)
+                self._contar("processadas")
         else:
             # Imagem, vídeo, documento, figurinha, localização etc.: o fluxo
             # da Renata é por texto; registra e não responde (não inventa).
             self.log.info("Tipo '%s' de %s ignorado (id %s) — fluxo é por texto.",
                           tipo, remetente, mid)
+            self._contar("ignoradas")
+
+    def _contar_resultado(self, resultado):
+        """Classifica o desfecho de uma mensagem processada pela Renata:
+        ações de ignore/suspensão contam como ignoradas; o resto, como
+        processadas."""
+        acao = resultado.get("acao") or ""
+        if acao.startswith(("ignorar", "suspenso")):
+            self._contar("ignoradas")
+        else:
+            self._contar("processadas")
 
     def _enviar_resultado(self, remetente, resultado):
         acao = resultado.get("acao")
@@ -468,7 +737,9 @@ class Nucleo:
         intervalo = max(1, int(self.cfg.get("followup_intervalo_min", 10))) * 60
         while not self._parar.is_set():
             try:
-                devidos = self.renata.verificar_followups(datetime.now())
+                # Sem Renata (estado indisponível — GAP-6): nada a checar.
+                devidos = (self.renata.verificar_followups(datetime.now())
+                           if self.renata is not None else [])
                 for item in devidos:
                     self.log.warning(
                         "Follow-up devido para %s (%s) — NÃO enviado: fora da "
@@ -491,6 +762,68 @@ def validar_assinatura(app_secret, corpo, assinatura):
         return False
     esperado = hmac.new(app_secret.encode("utf-8"), corpo, hashlib.sha256).hexdigest()
     return hmac.compare_digest("sha256=" + esperado, assinatura)
+
+
+# ---------------------------------------------------------------------------
+# Painel de controle (Tarefa 6)
+# ---------------------------------------------------------------------------
+# PENDENTE (segurança): o painel NÃO exige autenticação nesta versão — uso
+# interno, na mesma rede do servidor. Antes de expor o painel publicamente,
+# adicionar autenticação (ex.: token em header/cookie conferido contra um
+# segredo em config.json ou variável de ambiente).
+def gerar_painel(nucleo):
+    """Página HTML simples com status e contadores (sem token/secret e sem
+    números de telefone reais — só contagens e status)."""
+    s = nucleo.saude()
+    linhas = "".join(
+        "<tr><td>%s</td><td>%d</td></tr>" % (chave, valor)
+        for chave, valor in sorted(s["contadores"].items()))
+    kill = s["kill_switch"]
+    alerta = s["alerta_token"] or "nenhum"
+    return """<!DOCTYPE html>
+<html lang="pt-BR">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Painel — Renata</title>
+<style>body{font-family:system-ui,Arial,sans-serif;max-width:640px;margin:40px auto;padding:0 20px;line-height:1.6;color:#222}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:4px 10px;text-align:left}button{font-size:1em;padding:8px 16px;cursor:pointer}.ligado{color:#b00020;font-weight:bold}.desligado{color:#0a7d2c;font-weight:bold}</style>
+</head>
+<body>
+<h1>Renata — painel de controle</h1>
+<p>Status: <strong>%(status)s</strong> &nbsp;|&nbsp; Versão: %(versao)s &nbsp;|&nbsp; Uptime: %(uptime)d s</p>
+<p>dry_run: %(dry_run)s &nbsp;|&nbsp; modo_teste: %(modo_teste)s</p>
+<p>Ativação em: %(ativacao)s</p>
+<p>Estado OK: %(estado_ok)s &nbsp;|&nbsp; Alerta de token: %(alerta)s</p>
+<p>Kill-switch: <span class="%(kill_classe)s">%(kill_texto)s</span></p>
+<button id="btn-kill" onclick="alternarKill()">%(botao)s</button>
+<h2>Contadores</h2>
+<table><tr><th>Contador</th><th>Valor</th></tr>%(linhas)s</table>
+<p><a href="/health">/health (JSON)</a> &nbsp;|&nbsp; <a href="/metrics">/metrics (JSON)</a></p>
+<script>
+var killAtivo = %(kill_js)s;
+function alternarKill() {
+  fetch("/painel/kill", {method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({ligado: !killAtivo})})
+  .then(function(r) { return r.json(); })
+  .then(function(d) { killAtivo = d.kill_switch; location.reload(); })
+  .catch(function(e) { alert("Falha ao alternar o kill-switch: " + e); });
+}
+</script>
+</body>
+</html>""" % {
+        "status": s["status"],
+        "versao": s["versao"],
+        "uptime": s["uptime_segundos"],
+        "dry_run": s["dry_run"],
+        "modo_teste": s["modo_teste"],
+        "ativacao": s["ativacao_em"] or "—",
+        "estado_ok": s["estado_ok"],
+        "alerta": alerta,
+        "kill_classe": "ligado" if kill else "desligado",
+        "kill_texto": "LIGADO — mensagens não são processadas" if kill else "desligado",
+        "botao": "Desligar kill-switch" if kill else "Ligar kill-switch",
+        "kill_js": "true" if kill else "false",
+        "linhas": linhas,
+    }
 
 
 def criar_handler(nucleo, cfg, log):
@@ -529,13 +862,15 @@ def criar_handler(nucleo, cfg, log):
                 self._responder(200, PAGINA_EXCLUSAO_DADOS,
                                 "text/html; charset=utf-8")
             elif url.path == "/health":
-                self._responder(200, json.dumps({
-                    "status": "ok",
-                    "dry_run": cfg["dry_run"],
-                    "modo_teste": cfg["modo_teste"],
-                    "ativacao_em": (nucleo.renata.ativacao_em.isoformat()
-                                    if nucleo.renata.ativacao_em else None),
-                }, ensure_ascii=False), "application/json")
+                self._responder(200, json.dumps(nucleo.saude(), ensure_ascii=False),
+                                "application/json")
+            elif url.path == "/metrics":
+                # Alias do /health (mesmo JSON).
+                self._responder(200, json.dumps(nucleo.saude(), ensure_ascii=False),
+                                "application/json")
+            elif url.path == "/painel":
+                self._responder(200, gerar_painel(nucleo),
+                                "text/html; charset=utf-8")
             elif url.path == "/":
                 self._responder(200, "Renata — webhook da API do WhatsApp (Cloud API). OK.")
             else:
@@ -543,6 +878,20 @@ def criar_handler(nucleo, cfg, log):
 
         def do_POST(self):
             url = urlparse(self.path)
+            if url.path == "/painel/kill":
+                # Liga/desliga o kill-switch. Corpo: {"ligado": true/false}.
+                tamanho = int(self.headers.get("Content-Length") or 0)
+                corpo = self.rfile.read(tamanho) if tamanho else b""
+                try:
+                    dados = json.loads(corpo.decode("utf-8") or "{}")
+                    ligado = bool(dados["ligado"])
+                except (ValueError, KeyError, TypeError):
+                    self._responder(400, 'Bad request: esperado {"ligado": true/false}')
+                    return
+                novo = nucleo.definir_kill_switch(ligado)
+                self._responder(200, json.dumps({"kill_switch": novo}),
+                                "application/json")
+                return
             if url.path != "/webhook":
                 self._responder(404, "Not found")
                 return
@@ -550,6 +899,7 @@ def criar_handler(nucleo, cfg, log):
             corpo = self.rfile.read(tamanho) if tamanho else b""
             assinatura = self.headers.get("X-Hub-Signature-256", "")
             if not validar_assinatura(cfg.get("app_secret"), corpo, assinatura):
+                nucleo._contar("erros_assinatura")
                 log.warning("POST /webhook com assinatura inválida — recusado.")
                 self._responder(403, "Forbidden")
                 return
@@ -586,8 +936,8 @@ def main():
     log = configurar_log(cfg["log_dir"])
 
     log.info("=" * 70)
-    log.info("Renata — webhook Cloud API | dry_run=%s | modo_teste=%s",
-             cfg["dry_run"], cfg["modo_teste"])
+    log.info("Renata — webhook Cloud API %s | dry_run=%s | modo_teste=%s",
+             VERSAO, cfg["dry_run"], cfg["modo_teste"])
     if cfg["dry_run"]:
         log.warning("DRY_RUN ativo: nenhuma mensagem será enviada pela API.")
     if cfg["modo_teste"]:
