@@ -95,7 +95,7 @@ MSG_AUDIO_TEXTO = (
 LIMITE_TEXTO = 4096
 
 # Versão do webhook (exposta em /health, /metrics e /painel).
-VERSAO = "2.2.3-v2.2.3"
+VERSAO = "2.2.4-v2.2.4"
 
 # Páginas públicas exigidas pela Meta para publicar o app (Política de
 # Privacidade e Exclusão de Dados). Servidas pelo próprio webhook em

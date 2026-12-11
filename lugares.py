@@ -262,6 +262,15 @@ def interpretar_resposta_confirmacao(texto):
         "e esse mesmo",
         "e esse",
         "isso mesmo",
+        # V2.2.4 — "Isso" pelado (resposta à pergunta de confirmação do
+        # local) É um sim: no teste 3 ao vivo (11/12/2026, Kamily) o
+        # "Isso" não foi reconhecido, o candidato (Praia de Muro Alto)
+        # foi descartado e a busca seguinte apresentou a cidade
+        # (Ipojuca) como se fosse o espaço. O fake dos testes já tratava
+        # "isso" como sim — o código real, não.
+        "isso",
+        "isso ai",
+        "isso aí",
         "correto",
         "exato",
         "perfeito",

@@ -193,13 +193,65 @@ MSG_FORMACAO_RECOMENDA_4 = (
     "show com quatro integrantes. É uma formação bastante versátil e que "
     "funciona muito bem em diferentes tipos de evento!"
 )
-MSG_FORMACAO_SANFONA = (
-    "Como vocês gostam de sertanejo e forró, também podemos acrescentar a "
-    "sanfona à nossa formação. Ela traz um charme especial para esses estilos!"
+# RENATA V2.2.4 — mensagem da sanfona construída a partir do repertório
+# REALMENTE solicitado (marketing, 11/12/2026): se o cliente disse só
+# forró, nunca acrescentar sertanejo. A constante antiga (texto fixo
+# "sertanejo e forró") inventava preferência — foi substituída pela
+# função _msg_sanfona(estilos). Texto do marketing para o caso forró:
+# "Como vocês gostam de forró, a sanfona também é uma opção que combina
+# bastante com o show!"
+MSG_FORMACAO_SANFONA_BOS = (
+    "Como vocês gostam de sertanejo e forró, a sanfona também é uma opção "
+    "que combina bastante com o show! 🎶"
 )
+MSG_FORMACAO_SANFONA_FORRO = (
+    "Como vocês gostam de forró, a sanfona também é uma opção que combina "
+    "bastante com o show! 🎶"
+)
+MSG_FORMACAO_SANFONA_SERTANEJO = (
+    "Como vocês gostam de sertanejo, a sanfona também é uma opção que "
+    "combina bastante com o show! 🎶"
+)
+MSG_FORMACAO_SANFONA_GERAL = (
+    "A sanfona também é uma opção que combina bastante com o show! 🎶"
+)
+
+
+def _msg_sanfona(estilos):
+    """Mensagem da sanfona a partir do repertório REALMENTE solicitado
+    (V2.2.4). Nunca acrescenta um estilo que o cliente não mencionou.
+    Os estilos chegam com ou sem acento ("forró"/"forro") — normaliza."""
+    normalizados = {e.replace("ó", "o").replace("é", "e") for e in (estilos or [])}
+    if "forro" in normalizados and "sertanejo" in normalizados:
+        return MSG_FORMACAO_SANFONA_BOS
+    if "forro" in normalizados:
+        return MSG_FORMACAO_SANFONA_FORRO
+    if "sertanejo" in normalizados:
+        return MSG_FORMACAO_SANFONA_SERTANEJO
+    return MSG_FORMACAO_SANFONA_GERAL
+# RENATA V2.2.4 — texto dos vídeos sugerido pelo marketing (11/12/2026):
+# "Vou te mostrar um pouquinho de como são nossos shows, pra você já
+# conseguir imaginar como pode ser no seu evento! 😊" + vídeo + complemento
+# com o link do Instagram. O texto antigo ("Agora que entendi um pouco
+# melhor...") foi substituído.
 MSG_VIDEOS = (
-    "Agora que entendi um pouco melhor o que vocês estão procurando, vou te "
-    "mostrar algumas apresentações para você conhecer ainda mais o nosso trabalho!"
+    "Vou te mostrar um pouquinho de como são nossos shows, pra você já "
+    "conseguir imaginar como pode ser no seu evento! 😊"
+)
+MSG_VIDEOS_COMPLEMENTO = (
+    "Se quiser conhecer um pouquinho mais do nosso trabalho, também temos "
+    "vários vídeos lá no Instagram! 💙 "
+    "https://www.instagram.com/difernandezoficial/"
+)
+# RENATA V2.2.4 — data parcial: o cliente disse só o dia ("dia 14") e o
+# mês ainda não foi confirmado. Pergunta só o que falta, reconhecendo a
+# parte já recebida (marketing: "Dia 14 agora de dezembro mesmo?").
+MSG_DATA_PARCIAL = "Dia %d agora de %s mesmo?"
+# RENATA V2.2.4 — após "Eu ja falei" (o cliente já informou o dia e a
+# Renata perguntou de novo): reconhece o que foi dito e pede só o mês.
+MSG_DATA_JA_FALEI = (
+    "Verdade, você falou dia %d! Só me confirma o mês pra eu consultar "
+    "nossa agenda certinho. 😊"
 )
 MSG_ENCAMINHAMENTO = (
     "Perfeito! Já consegui reunir as principais informações sobre seu evento. 😊 "
@@ -626,8 +678,10 @@ def recomendar_formacao(estilos, integrantes, indeciso=False):
         msgs.append(MSG_FORMACAO_RECOMENDA_4)
         return msgs, ["guitarra"]  # 4 integrantes = base + 1 (guitarra, 1º acréscimo)
     estilos = estilos or []
-    if ("sertanejo" in estilos or "forró" in estilos) and "sanfona" not in (sugestoes or []):
-        msgs.append(MSG_FORMACAO_SANFONA)
+    if ("sertanejo" in estilos or "forró" in estilos or "forro" in estilos) \
+            and "sanfona" not in (sugestoes or []):
+        # V2.2.4 — sanfona a partir do repertório REALMENTE solicitado.
+        msgs.append(_msg_sanfona(estilos))
         sugestoes.append("sanfona")
     return msgs, sugestoes
 
@@ -656,26 +710,35 @@ VIDEOS = [
      "perfis": ["banda_completa", "show"]},
     {"id": "V7", "url": "https://www.instagram.com/reel/DS7gBPsEUFL/",
      "descricao": "Retrospectiva 2025 (31/12/2025)",
+     # V2.2.4 — RETIRADO DA ROTAÇÃO AUTOMÁTICA (Adilson 11/12/2026 ~19:02:
+     # o cliente recebeu um vídeo em que ele nem canta; marketing
+     # 11/12 ~19:16: retirar imediatamente). NÃO excluir do Instagram —
+     # só não serve para demonstrar o produto a quem quer contratar.
+     # selecionar_videos() ignora o V7 (ver _VIDEOS_ROTACAO).
      "perfis": ["institucional", "portfolio_geral"]},
 ]
 
+# RENATA V2.2.4 — vídeos em rotação automática (V7 fora: retrospectiva
+# não demonstra o show; o Adilson não canta nela).
+_VIDEOS_ROTACAO = [v for v in VIDEOS if v["id"] != "V7"]
+
 # Perfil do cliente -> perfis de vídeo (seção 5, etapa 12).
 MAPA_VIDEOS = {
-    # V2.2.3 — refino por ocasião (marketing, 11/12/2026): casamento →
-    # shows de casamento (não há vídeo de casamento na biblioteca — cai
-    # para institucional/banda completa, o mais próximo); 15 anos →
-    # festas jovens/repertório versátil; São João → shows de forró; sem
-    # estilo → retrospectiva + apresentação geral (institucional).
-    "casamento": ["institucional", "banda_completa"],
+    # V2.2.4 — refino por ocasião (marketing, 11/12/2026): casamento →
+    # shows de banda completa (não há vídeo de casamento na biblioteca;
+    # NUNCA vídeo de Carnaval como referência padrão para casamentos e
+    # NUNCA a retrospectiva V7); 15 anos → festas jovens/repertório
+    # versátil; São João → shows de forró; sem estilo → banda completa.
+    "casamento": ["banda_completa"],
     "aniversario": ["festa_particular", "quinze_anos"],
     "quinze_anos": ["quinze_anos", "festa_particular"],
     "corporativo": ["corporativo", "confraternizacao"],
     "confraternizacao": ["confraternizacao", "corporativo"],
     "sao_joao": ["forro", "sao_joao"],
-    "sertanejo": ["banda_completa", "institucional"],
+    "sertanejo": ["banda_completa"],
     "forro": ["forro", "sao_joao"],
     "banda_completa": ["banda_completa"],
-    "formacao_compacta": ["festa_particular", "institucional"],
+    "formacao_compacta": ["festa_particular"],
 }
 
 
@@ -683,7 +746,12 @@ def selecionar_videos(tipo_evento, estilos, integrantes):
     """Seleciona exclusivamente vídeos reais e aprovados, conforme o perfil.
     Nunca apresenta uma formação diferente como se fosse a contratada.
     Prioridade: perfil do tipo de evento, depois estilos, depois formação.
-    Dentro de um perfil, prefere o vídeo cujo perfil principal é esse."""
+    Dentro de um perfil, prefere o vídeo cujo perfil principal é esse.
+    V2.2.4 (marketing, 11/12/2026): V7 (Retrospectiva 2025) FORA da
+    rotação automática; NUNCA vídeo de Carnaval como referência padrão
+    para casamentos; preferencialmente 1–2 vídeos relevantes por
+    atendimento (teto 2). O chamador deve filtrar vídeos já enviados
+    na conversa (ver etapa 12)."""
     grupos = []
     if tipo_evento in MAPA_VIDEOS:
         grupos.append(MAPA_VIDEOS[tipo_evento])
@@ -698,27 +766,40 @@ def selecionar_videos(tipo_evento, estilos, integrantes):
     escolhidos, vistos = [], set()
 
     def _buscar(perfil):
-        for v in VIDEOS:
+        for v in _VIDEOS_ROTACAO:
+            # V2.2.4 — NUNCA vídeo de Carnaval como referência padrão
+            # para casamentos (marketing, 11/12/2026): o V1 tem perfil
+            # "banda_completa" mas é um show de Carnaval.
+            if tipo_evento == "casamento" and "carnaval" in v["perfis"]:
+                continue
             if v["id"] not in vistos and v["perfis"][0] == perfil:
                 return v
-        for v in VIDEOS:
+        for v in _VIDEOS_ROTACAO:
+            if tipo_evento == "casamento" and "carnaval" in v["perfis"]:
+                continue
             if v["id"] not in vistos and perfil in v["perfis"]:
                 return v
         return None
 
     for grupo in grupos:
         for perfil in grupo:
-            if len(escolhidos) >= 3:
+            if len(escolhidos) >= 2:
                 break
             v = _buscar(perfil)
             if v:
                 escolhidos.append(v)
                 vistos.add(v["id"])
-        if len(escolhidos) >= 3:
+        if len(escolhidos) >= 2:
             break
     if not escolhidos:
-        escolhidos = [v for v in VIDEOS if "institucional" in v["perfis"]]
-    return escolhidos[:3]
+        # Fallback: show de banda completa (V6) — nunca a retrospectiva
+        # V7 e nunca o Carnaval (V1) como referência genérica.
+        escolhidos = [v for v in _VIDEOS_ROTACAO
+                      if v["perfis"][0] == "banda_completa"]
+        if not escolhidos:
+            escolhidos = [v for v in _VIDEOS_ROTACAO
+                          if "banda_completa" in v["perfis"]]
+    return escolhidos[:2]
 
 
 # ---------------------------------------------------------------------------
@@ -797,6 +878,17 @@ _LOCAL_EXCLUSOES = (_EM_EXCLUSOES | {
     "ar", "livre",
     # V2.2.3: "no máximo 35" não é um estabelecimento.
     "máximo", "maximo", "mínimo", "minimo",
+    # V2.2.4: "fico no aguardo" JAMAIS vira local (teste 1 ao vivo,
+    # 11/12/2026: Local "Aguardo" no resumo — mesma classe de contaminação
+    # da V2.2.2). Nem "aguardando", nem palavras de espera/continuidade.
+    "aguardo", "aguardando", "espera", "esperando",
+    # V2.2.4: "no período da tarde" JAMAIS vira local (teste 3 ao vivo:
+    # o período do dia não é um estabelecimento). Nem horário/data.
+    "período", "periodo", "horário", "horario", "data", "minuto",
+    "minutos", "semana",
+    # V2.2.4: "Na verdade não é esse" (rejeição) JAMAIS vira local
+    # ("Verdade Não É" — o "Na" da negação casava o fallback (no|na)).
+    "verdade",
 })
 
 # RENATA V2.1 — "não sei" por campo: o campo vira INDEFINIDO_PELO_CLIENTE
@@ -824,7 +916,11 @@ _INDEFINIDO_RE = [
 
 # Palavras que encerram o nome de um local ("no salão X às 19h" -> "salão X").
 _LOCAL_FIM = {"às", "as", "dia", "em", "no", "na", "com", "para", "que",
-              "e", "a", "o", "de", "do", "da", "dos", "das"}
+              "e", "a", "o", "de", "do", "da", "dos", "das",
+              # V2.2.4 — qualificadores de lugar ("na balrom aqui mesm
+              # em recife"): "aqui"/"mesm"/"mesmo"/"lá" não fazem parte
+              # do nome do estabelecimento.
+              "aqui", "mesm", "mesmo", "lá", "la"}
 
 
 def _limpar_local(cand):
@@ -1027,6 +1123,18 @@ def _extrair_tempo(t, pergunta=None):
             if m:
                 out["horario"] = "%02d:00" % int(m.group(1))
                 consumidos.append((m.start(), m.end()))
+            else:
+                # V2.2.4 — "Às 8" pelado (teste 2 ao vivo, 11/12/2026: o
+                # início 20h se perdeu e o resumo ficou só com "3 horas
+                # de show"). "às N" no fim da mensagem ou antes de
+                # pontuação é o horário, com o default noturno.
+                m = re.search(r"\b(?:às|as)\s+(\d{1,2})\s*(?:[.!?,;]|$)", t)
+                if m:
+                    v, ap = _hora_bare(int(m.group(1)))
+                    out["horario"] = v
+                    if ap:
+                        out["horario_aproximado"] = True
+                    consumidos.append((m.start(), m.end()))
     # RENATA V2.1 — linguagem informal: "umas 8 da noite" / "umas 8h da
     # noite" / "umas 3 da tarde" -> horário APROXIMADO (não é exato).
     # "umas 2 horas" é DURAÇÃO, não horário — o (?!oras) impede a leitura.
@@ -1045,6 +1153,17 @@ def _extrair_tempo(t, pergunta=None):
             m = re.search(
                 r"\b(\d{1,2})\s+"
                 r"(da noite|de noite|à noite|da tarde|da manhã|da manha)\b", t)
+        if not m:
+            # V2.2.4 — "Vai começar umas 8" pelado (teste 2 ao vivo,
+            # 11/12/2026): "umas N" sem "h" e sem período, com marcador
+            # de horário na mensagem ("começar") ou pergunta de horário.
+            # Nunca confundir com "umas 100" (público: N > 23 não casa
+            # com \d{1,2}\b) nem "umas 2 horas" (duração: o lookahead
+            # bloqueia "horas"/"minutos" depois do número).
+            if tem_marcador_horario or pergunta == "horario":
+                m = re.search(
+                    r"\bumas?\s+(\d{1,2})\b(?!\s*horas?\b)(?!\s*minutos?\b)",
+                    t)
         if m:
             h = int(m.group(1))
             periodo = m.group(3) if m.lastindex and m.lastindex >= 3 else None
@@ -1057,6 +1176,11 @@ def _extrair_tempo(t, pergunta=None):
                     h += 12
                 elif h == 12:
                     h = 0
+            elif periodo is None:
+                # V2.2.4 — "umas 8" sem período: default noturno (4–11h
+                # vira noite), como _hora_bare.
+                v, _ap = _hora_bare(h)
+                h = int(v[:2])
             if 0 <= h <= 23:
                 out["horario"] = "%02d:00" % h
                 out["horario_aproximado"] = True
@@ -1088,9 +1212,12 @@ def _extrair_tempo(t, pergunta=None):
             # (4–12h) também é o horário: uma duração de 8h é excepcional
             # e só se registra quando a pergunta de duração foi feita — foi
             # esse o erro do teste 2 ("8 horas" virou "duração de 8h").
+            # V2.2.4 — "2 horas"/"3 horas" NÃO são horário: são duração
+            # (ninguém marca o show para 2h da manhã). Só N > 3 vira
+            # horário neste ramo.
             if pergunta != "duracao" and "de show" not in t \
                     and "horario" not in out \
-                    and (pergunta == "horario" or int(val) > 3):
+                    and int(val) > 3:
                 h = int(val)
                 if 0 <= h <= 23:
                     valor_h, aprox = _hora_bare(h)
@@ -1253,6 +1380,49 @@ def extrair(texto, referencia=None, pergunta=None):
                         d = ref + timedelta(days=delta)
                         out["data"] = d.strftime("%d/%m/%Y")
                         break
+    # V2.2.4 — data PARCIAL: só o dia ("dia 14", ou "14" como resposta à
+    # pergunta da data). Nunca vira data definitiva sem o mês — o fluxo
+    # pergunta só o que falta ("Dia 14 agora de dezembro mesmo?").
+    if "data" not in out and not out.get("data_indefinida"):
+        m = re.search(r"\bdia\s+(\d{1,2})\b", t)
+        if m:
+            out["data_parcial"] = {"dia": int(m.group(1))}
+        elif pergunta == "data":
+            m = re.search(r"^\s*(\d{1,2})\s*[.!?]*\s*$", t)
+            if m:
+                out["data_parcial"] = {"dia": int(m.group(1))}
+        # Mês pelado ("dezembro") com dia já conhecido: o fluxo combina
+        # dia + mês na data definitiva.
+        m_mes = re.search(
+            r"\b(janeiro|fevereiro|março|marco|abril|maio|junho|julho|"
+            r"agosto|setembro|outubro|novembro|dezembro)\b", t)
+        if m_mes and "data_parcial" in out:
+            out["data_parcial"]["mes"] = MESES[m_mes.group(1)]
+        elif m_mes and pergunta == "data":
+            out["data_parcial"] = {"mes": MESES[m_mes.group(1)]}
+
+    # V2.2.4 — período do dia ("no período da tarde", "de manhã", "à
+    # noite"): registrado SÓ a partir da menção explícita; quando um
+    # horário concreto chega, o período é descartado (o resumo NUNCA
+    # mostra "período da tarde" e "20h" ao mesmo tempo).
+    m_per = re.search(
+        r"\b(período|periodo)\s+da\s+(manhã|manha|tarde|noite)\b", t)
+    if m_per:
+        out["periodo"] = {"manhã": "manhã", "manha": "manhã",
+                          "tarde": "tarde", "noite": "noite"}[m_per.group(2)]
+    elif re.search(r"\bde manhã\b|\bpela manhã\b", t):
+        out["periodo"] = "manhã"
+    elif re.search(r"\bà tarde\b|\bde tarde\b|\bpela tarde\b", t):
+        out["periodo"] = "tarde"
+    elif re.search(r"\bà noite\b|\bde noite\b|\bpela noite\b", t):
+        out["periodo"] = "noite"
+
+    # V2.2.4 — "eu ja falei": o cliente diz que já informou algo (o fluxo
+    # só usa quando o campo pendente é a data com dia já conhecido).
+    if re.search(r"\b(eu )?j[áa] falei\b|\bj[áa] (te )?falei\b|"
+                 r"\bj[áa] disse\b", t):
+        out["ja_falei"] = True
+
     # V2.2.3 — "ainda não sei" só é indefinição de DATA quando a pergunta é
     # a data (ou não há pergunta); com outra pergunta, o campo indefinido é
     # o da pergunta (tratado no bloco "não sei" abaixo).
@@ -1314,11 +1484,19 @@ def extrair(texto, referencia=None, pergunta=None):
         elif re.search(r"\b(ainda não|ainda nao)\b", t):
             out["som_no_local"] = "nao"
             out["campo_estados"] = {"som_no_local": "AGUARDANDO_CONFIRMACAO"}
-        elif re.search(r"\b(vocês levam|voces levam|a gente precisa levar|"
-                       r"precisa levar|vocês trazem|voces trazem)\b", t):
+        elif re.search(r"\b(vocês levam|voces levam|vcs levam|vc leva|"
+                       r"a gente precisa levar|precisa levar|precisam levar|"
+                       r"a gente leva|tem que levar|precisa trazer|"
+                       r"vocês trazem|voces trazem)\b", t):
             out["som_no_local"] = "nao"
             out["som_solicitado"] = True
         elif re.search(r"\b(não não|nao nao|tem não|tem nao)\b", t):
+            out["som_no_local"] = "nao"
+        # V2.2.4 — "Não tem" pelado como resposta à pergunta de som (teste
+        # 2 ao vivo, 11/12/2026: o som se perdeu e o resumo ficou sem a
+        # linha de som). Só vale como mensagem inteira, no contexto da
+        # pergunta de som — fora dele, "não tem" é ambíguo.
+        elif re.search(r"^\s*(não|nao)?\s*,?\s*(não tem|nao tem)\s*[.!?]*\s*$", t):
             out["som_no_local"] = "nao"
         elif re.search(r"\b(já sim|ja sim|tá, tem|ta, tem|tá tem|ta tem|"
                        r"tem sim|a gente tem|tem lá|tem la|já temos|"
@@ -1399,22 +1577,34 @@ def extrair(texto, referencia=None, pergunta=None):
         out["integrantes"] = 3
     elif "quarteto" in t or "4 músicos" in t or "quatro integrantes" in t:
         out["integrantes"] = 4
-    elif "banda completa" in t or "7 integrantes" in t:
-        out["integrantes"] = 7
+    # V2.2.4 — "Completa" NÃO presume nº de integrantes nem instrumentos
+    # (marketing, 11/12/2026): registra como PREFERÊNCIA, salvo se uma
+    # opção específica tiver sido oferecida antes. "banda completa" →
+    # preferencia, nunca integrantes=7 (o bug dos 3 testes ao vivo:
+    # "Completa" respondida e nada no resumo).
+    elif "banda completa" in t or (
+            pergunta == "integrantes" and "completa" in t):
+        out["formacao_preferencia"] = "completa"
     elif "formação compacta" in t or "formacao compacta" in t:
         out["integrantes"] = 3
+        out["formacao_preferencia"] = "compacta"
     # V2.2.3 — "mais compacta" / "não quero tanta gente" são afirmações de
     # formação inconfundíveis: valem em qualquer contexto (o cliente pode
     # informar espontaneamente, fora da pergunta de formação). "pouca gente"
     # / "pouquinha gente" ficam restritas à pergunta de formação, porque
     # também podem ser público não quantificado.
+    # V2.2.4 — "o mínimo possível" = menor formação; "banda reduzida" /
+    # "banda reeuzida" (erro de digitação do teste 1) = reduzida.
     elif re.search(r"\b(mais\s+)?compacta\b|não quero tanta gente|"
-                   r"nao quero tanta gente", t):
+                   r"nao quero tanta gente|o m[ií]nimo poss[ií]vel|"
+                   r"banda reduzida|banda reeuzida|banda reduzda", t):
         out["integrantes"] = 3
+        out["formacao_preferencia"] = "compacta"
         out["integrantes_aproximado"] = True
     elif pergunta == "integrantes" and re.search(
-            r"pouca gente|pouquinha gente", t):
+            r"pouca gente|pouquinha gente|reduzida", t):
         out["integrantes"] = 3
+        out["formacao_preferencia"] = "compacta"
         out["integrantes_aproximado"] = True
     # V2.2.3 — negação junto ao instrumento ("não quero sanfona", "sem
     # sanfona", "sanfona não") NÃO extrai o instrumento como escolhido.
@@ -1476,6 +1666,31 @@ def extrair(texto, referencia=None, pergunta=None):
             cidade = " ".join(palavras[:2])
             if cidade and cidade.split()[0] not in _EM_EXCLUSOES:
                 out["cidade"] = cidade.title()
+    # V2.2.4 — REGIÃO/REFERÊNCIA ("Muro alto, em Ipojuca", "Praia de Muro
+    # Alto"): a região NÃO é o estabelecimento — é o lugar de referência
+    # dentro do qual fica o espaço do show (hotel, condomínio, resort,
+    # residência...). Registra local_regiao e NÃO local; a Renata depois
+    # identifica o estabelecimento dentro da região.
+    m_reg = re.search(
+        r"^\s*(praia(?:\s+d[aeo])?\s+[a-zà-ú]+(?:\s+[a-zà-ú]+){0,2}|"
+        r"muro alto|porto de galinhas|morro\s+[a-zà-ú]+|"
+        r"lagoa\s+[a-zà-ú]+|parque\s+[a-zà-ú]+|serra\s+[a-zà-ú]+|"
+        r"ilha\s+[a-zà-ú]+|mirante\s+[a-zà-ú]+)"
+        r"\s*,?\s+em\s+([a-zà-ú]+(?:\s+[a-zà-ú]+){0,1})", t)
+    if m_reg:
+        out["local_regiao"] = m_reg.group(1).strip().title()
+        if "cidade" not in out:
+            out["cidade"] = m_reg.group(2).strip().title()
+    # V2.2.4 — região pelada, sem cidade ("Praia de Muro Alto" sozinha):
+    # a região é o lugar de referência; a cidade vem depois (ou do Maps).
+    if "local_regiao" not in out:
+        m_reg2 = re.search(
+            r"^\s*(praia(?:\s+d[aeo])?\s+[a-zà-ú]+(?:\s+[a-zà-ú]+){0,2}|"
+            r"muro alto|porto de galinhas|morro\s+[a-zà-ú]+|"
+            r"lagoa\s+[a-zà-ú]+|parque\s+[a-zà-ú]+|serra\s+[a-zà-ú]+|"
+            r"ilha\s+[a-zà-ú]+|mirante\s+[a-zà-ú]+)\s*[.!?]?$", t)
+        if m_reg2:
+            out["local_regiao"] = m_reg2.group(1).strip().title()
     # "bairro de Boa Viagem": a preposição (de/do/da/dos/das) NÃO faz parte
     # do nome do bairro — sem o salto, "de Boa" virava bairro "De Boa".
     m = re.search(r"\bbairro\s+(?:d[aeo]s?\s+)?([a-zà-ú]+(?:\s+[a-zà-ú]+)?)", t)
@@ -1534,23 +1749,45 @@ def extrair(texto, referencia=None, pergunta=None):
     # mensagem é um tipo de evento ("aniversário" não é um lugar), nem um
     # reconhecimento ("sim", "certo"), nem uma confirmação anafórica
     # ("pode ser esse aí" confirma a opção apresentada — não é um lugar).
+    # V2.2.4 — "Isso" pelado (resposta à confirmação do local) JAMAIS é
+    # um local: no teste 3 ao vivo (11/12/2026, Kamily) o "Isso" virou
+    # local="Isso", zerou a busca e a pesquisa seguinte apresentou a
+    # cidade (Ipojuca) como se fosse o espaço. Anáforas e confirmações
+    # ("isso", "esse", "sim sim") estão na lista de exclusão.
     if "local" not in out and pergunta in ("local", "cidade_bairro",
                                            "local_tipo") \
             and not out.get("em_casa") and not out.get("tipo_evento") \
+            and "local_regiao" not in out \
+            and "cidade" not in out \
             and not re.search(r"\bessa hora mesmo\b|\bisso mesmo\b|"
                               r"\bpode ser\b|\besse aí\b|\bexatamente\b|"
-                              r"\bisso aí\b", t):
+                              r"\bisso aí\b|\bisso\b|\besse\b|\bessa\b|"
+                              r"\bisto\b|\beste\b|\besta\b|\baguardo\b|"
+                              r"\baguardando\b|\besperando\b", t):
         txt = t.strip()
         txt = re.sub(r"^(o local (é|e)|vai ser|é o|é a|aqui|lá|la|na|no|em)\s+", "", txt)
         palavras = txt.split()
         if 1 <= len(palavras) <= 4 \
                 and not any(re.search(r"\d", w) for w in palavras) \
-                and txt not in ("sim", "não", "nao", "certo", "ok", "beleza",
-                                "tá", "ta", "show", "evento", "festa") \
+                and palavras[0].lower() not in _LOCAL_EXCLUSOES \
+                and txt not in ("sim", "sim sim", "não", "nao", "certo", "ok",
+                                "beleza", "tá", "ta", "show", "evento", "festa",
+                                "isso", "isto", "esse", "essa", "este", "esta",
+                                "isso mesmo", "isso aí", "isso ai", "pode ser",
+                                "exatamente", "é esse", "e esse") \
                 and not any(w in ("dia", "horas", "hora", "pessoas", "gente",
-                                  "sei", "não", "nao") for w in palavras):
+                                  "sei", "não", "nao", "isso", "isto", "esse",
+                                  "essa", "este", "esta", "sim") for w in palavras):
             out["local"] = txt.title()
             out["local_texto_original"] = texto.strip()
+
+    # V2.2.4 — cidade NÃO é estabelecimento: se o "local" extraído é só
+    # o nome da cidade (teste 2: "Camaragibe" apresentada como espaço;
+    # teste 3: "Ipojuca" substituiu a Praia de Muro Alto), descarta o
+    # local e fica só a cidade.
+    if "local" in out and "cidade" in out:
+        if _normalizar(out["local"]) == _normalizar(out["cidade"]):
+            del out["local"]
 
     # --- nome do cliente ---
     m = re.search(r"meu nome é ([a-zà-ú ]+?)(?:,|\.|$)", t)
@@ -2030,6 +2267,11 @@ def gerar_resumo(estado, oportunidade=None):
         secao.append("Ocasião: %s" % TIPOS_ROTULO.get(tipo, tipo))
     if eff.get("data"):
         secao.append("Data: %s" % eff["data"])
+    # V2.2.4 — data parcial: o dia foi informado, o mês ainda não.
+    # O resumo mostra a parte recebida, nunca uma data inventada.
+    elif eff.get("data_parcial", {}).get("dia"):
+        secao.append("Data: dia %d (mês a confirmar)"
+                     % eff["data_parcial"]["dia"])
     horario_txt = _resumo_horario(eff)
     if horario_txt:
         secao.append("Horário: %s" % horario_txt)
@@ -2048,6 +2290,7 @@ def gerar_resumo(estado, oportunidade=None):
     # 📍 Local e estrutura
     secao = []
     local = eff.get("local")
+    regiao = eff.get("local_regiao")
     if local:
         if eff.get("local_validado"):
             secao.append("Local: %s" % local)
@@ -2055,11 +2298,23 @@ def gerar_resumo(estado, oportunidade=None):
             secao.append("Local: Na sua casa")
         else:
             secao.append("Local: %s (a confirmar)" % local)
-    if eff.get("cidade"):
+    elif regiao:
+        # V2.2.4 — região sem estabelecimento: o local fica a confirmar
+        # (o estabelecimento dentro da região); a cidade NÃO vira local.
+        secao.append("Local: A confirmar")
+    if regiao:
+        # V2.2.4 — "Região: Muro Alto, Ipojuca – PE" (marketing): a linha
+        # de região substitui a linha de cidade (evita duplicar Ipojuca).
+        secao.append("Região: %s, %s – PE" % (
+            regiao, eff.get("cidade") or ""))
+    elif eff.get("cidade"):
         secao.append("Cidade: %s – PE" % eff["cidade"])
     if eff.get("bairro"):
         secao.append("Bairro: %s" % eff["bairro"])
-    if eff.get("endereco"):
+    # V2.2.4 — o endereço só aparece quando há estabelecimento (ou quando
+    # não há região): no caso de região, o endereço da praia fica
+    # preservado no estado/ficha interna, não no resumo do cliente.
+    if eff.get("endereco") and (local or not regiao):
         secao.append("Endereço: %s" % eff["endereco"])
     if eff.get("ambiente"):
         secao.append("Ambiente: %s" % (
@@ -2090,6 +2345,14 @@ def gerar_resumo(estado, oportunidade=None):
             secao.append("Formação: Banda completa")
         else:
             secao.append("Formação: %d integrantes" % n)
+    # V2.2.4 — preferência de formação SEM nº de integrantes definido
+    # (marketing): "Completa" registra a preferência, não presume 7
+    # músicos. Era o bug dos 3 testes ao vivo (3/3 respondidas, 0/3 no
+    # resumo): a formação só aparecia quando `integrantes` estava setado.
+    elif eff.get("formacao_preferencia") == "completa":
+        secao.append("Formação desejada: Completa")
+    elif eff.get("formacao_preferencia") == "compacta":
+        secao.append("Formação desejada: Compacta")
     elif eff.get("formacao_pendente_validacao"):
         secao.append("Formação: A definir com o produtor")
     if eff.get("instrumentos_adicionais"):
@@ -2126,6 +2389,10 @@ CAMPOS_FICHA_ESTRUTURADA = [
     ("instrumentos_adicionais", "Instrumentos adicionais"),
     ("instrumentos_sugeridos", "Instrumentos sugeridos"),
     ("local_tipo", "Tipo de local"),
+    # V2.2.4 — preferência de formação (sem presumir integrantes) e
+    # região/referência do local (ex.: "Muro Alto").
+    ("formacao_preferencia", "Formação desejada"),
+    ("local_regiao", "Região do evento"),
 ]
 
 
@@ -2252,7 +2519,9 @@ EVENT_FIELDS = ["data", "data_indefinida", "tipo_evento", "cidade", "bairro",
                 "local", "endereco", "horario", "duracao", "termino",
                 "som_no_local", "ambiente", "publico", "estilos",
                 "integrantes", "instrumentos_adicionais", "situacao_agenda",
-                "conflito"]
+                "conflito",
+                # V2.2.4 — preferência de formação e região do local.
+                "formacao_preferencia", "local_regiao"]
 
 # RENATA V2.1 — estados por campo (anti-loop + informação parcial).
 # NAO_INFORMADO: nada ainda. PARCIAL: informação incompleta/ambígua.
@@ -2262,7 +2531,9 @@ EVENT_FIELDS = ["data", "data_indefinida", "tipo_evento", "cidade", "bairro",
 # a pendência vai para a ficha do Alex, sem travar o atendimento.
 CAMPOS_ESTADO = ["nome", "data", "tipo_evento", "cidade", "bairro", "local",
                  "endereco", "horario", "duracao", "publico", "som_no_local",
-                 "ambiente", "estilos", "integrantes"]
+                 "ambiente", "estilos", "integrantes",
+                 # V2.2.4 — preferência de formação e região do local.
+                 "formacao_preferencia", "local_regiao"]
 ROTULOS_CAMPO = {
     "nome": "nome do cliente", "data": "data do evento",
     "tipo_evento": "tipo de evento", "cidade": "cidade", "bairro": "bairro",
@@ -2272,6 +2543,8 @@ ROTULOS_CAMPO = {
     "som_no_local": "estrutura de som", "ambiente": "ambiente",
     "estilos": "estilos musicais", "integrantes": "formação",
     "local_tipo": "tipo de local",
+    "formacao_preferencia": "formação desejada",
+    "local_regiao": "região do evento",
 }
 
 
@@ -2369,6 +2642,171 @@ def _invalidar_derivados(est, campo):
     est["pendencias"] = [
         p for p in pendencias
         if "duração acima de 3h" not in _normalizar(p)]
+    obs = est.get("observacoes") or ""
+    if obs:
+        obs = re.sub(
+            r"Cliente pediu \d+(?:[.,]\d+)? horas de show \(acima de 3h\)"
+            r" — não confirmado\.?\s*",
+            "", obs).strip()
+        est["observacoes"] = obs or None
+
+
+# ---------------------------------------------------------------------------
+# RENATA V2.2.4 — integridade de localização e verificação do resumo
+# ---------------------------------------------------------------------------
+def _invalidar_localizacao_maps(est, info=None):
+    """Invalida TUDO que veio da validação do Maps quando o cliente corrige
+    o local ou a cidade (teste 1 ao vivo, 11/12/2026: a correção "é na
+    balrom aqui mesm em recife" não invalidou o endereço do Rio — o resumo
+    ficou com cidade Recife e endereço do Rio de Janeiro). Limpa bairro,
+    endereço, confirmação anterior e marca a busca como não feita, para o
+    fluxo buscar de novo com a cidade corrigida como referência. A região
+    (local_regiao) NÃO é invalidada: ela pode continuar valendo (ex.: a
+    correção é só do estabelecimento dentro da região). Campos informados
+    NA MESMA mensagem (info) são preservados — pertencem ao novo local."""
+    info = info or {}
+    if "bairro" not in info:
+        est["bairro"] = None
+        _set_campo_estado(est, "bairro", "NAO_INFORMADO")
+    if "endereco" not in info:
+        est["endereco"] = None
+        _set_campo_estado(est, "endereco", "NAO_INFORMADO")
+    est["local_validado"] = False
+    est["local_candidato"] = None
+    est["local_busca_feita"] = False
+    est["local_regiao_validada"] = False
+    # V2.2.4 — a correção zera o contador de rebusca após rejeição: uma
+    # nova correção pode gerar uma nova busca.
+    est["local_rebusca_apos_rejeicao"] = False
+
+
+# Palavras que indicam que um resultado do Places é uma REGIÃO ou
+# referência geográfica (praia, morro, lagoa...), não o estabelecimento
+# do show. Muro Alto é região/referência, não o lugar do show.
+_PALAVRAS_REGIAO = (
+    "praia", "morro", "lagoa", "parque", "serra", "ilha", "mirante",
+    "cachoeira", "reserva", "dunas", "falesia", "falésia",
+)
+
+
+def _eh_resultado_regiao(candidato, est=None):
+    """True quando o resultado do Places é uma região/referência (ex.:
+    "Praia de Muro Alto"), não o estabelecimento do show. Nesse caso a
+    confirmação registra a região e o endereço, mas o local fica a
+    confirmar (o estabelecimento dentro da região)."""
+    nome = _normalizar((candidato or {}).get("nome", ""))
+    if not nome:
+        return False
+    if any(p in nome for p in _PALAVRAS_REGIAO):
+        return True
+    regiao = _normalizar((est or {}).get("local_regiao") or "")
+    if regiao and nome == regiao:
+        return True
+    return False
+
+
+def _nome_mes(numero):
+    """Nome do mês em português (1=janeiro ... 12=dezembro)."""
+    meses = ["janeiro", "fevereiro", "março", "abril", "maio", "junho",
+             "julho", "agosto", "setembro", "outubro", "novembro",
+             "dezembro"]
+    return meses[(numero - 1) % 12]
+
+
+_CIDADES_CONHECIDAS_RESUMO = (
+    "recife", "camaragibe", "ipojuca", "jaboatão dos guararapes",
+    "jaboatao dos guararapes", "olinda", "paulista", "rio de janeiro",
+    "são paulo", "sao paulo", "caruaru", "gravatá", "gravata",
+    "petrolina", "garanhuns", "vitória de santo antão",
+    "vitoria de santo antao",
+)
+
+
+def _verificar_resumo(estado, resumo):
+    """Verificação AUTOMÁTICA do resumo antes de gerar (V2.2.4 —
+    integridade, não design: o formato visual está aprovado). Compara os
+    campos estruturados validados com o texto do resumo e devolve a lista
+    de problemas (vazia = íntegro). Checa: data presente (mesmo parcial),
+    horário com sua precisão real, duração, formação, som, endereço
+    corrigido (resultado anterior descartado), cidade e endereço sem
+    contradições, repertório só com preferências informadas, nada interno,
+    nunca valores."""
+    problemas = []
+    texto = _normalizar(resumo or "")
+    eff = dict(estado or {})
+    # Data: presente (mesmo parcialmente definida).
+    if eff.get("data"):
+        dia = str(eff["data"])[:2]
+        if "data:" not in texto or dia not in texto:
+            problemas.append("data informada (%s) ausente do resumo"
+                             % eff["data"])
+    elif eff.get("data_parcial", {}).get("dia"):
+        if "data:" not in texto or str(eff["data_parcial"]["dia"]) not in texto:
+            problemas.append("data parcial (dia %d) ausente do resumo"
+                             % eff["data_parcial"]["dia"])
+    # Horário com sua precisão real + duração.
+    if eff.get("horario"):
+        inicio = str(eff["horario"])[:2]
+        if "horário:" not in texto or inicio not in texto:
+            problemas.append("horário informado (%s) ausente do resumo"
+                             % eff["horario"])
+    if eff.get("duracao"):
+        if "horário:" not in texto:
+            problemas.append("duração informada ausente do resumo")
+    # Formação escolhida.
+    if eff.get("integrantes") or eff.get("formacao_preferencia"):
+        if "formação" not in texto:
+            problemas.append("formação informada ausente do resumo")
+    # Som informado.
+    if eff.get("som_no_local"):
+        if "som:" not in texto:
+            problemas.append("som informado ausente do resumo")
+    # Cidade e endereço sem contradições: o endereço não pode trazer outra
+    # cidade (ex.: cidade Recife com endereço no Rio de Janeiro).
+    cidade = _normalizar(eff.get("cidade") or "")
+    endereco = _normalizar(eff.get("endereco") or "")
+    if cidade and endereco:
+        for outra in _CIDADES_CONHECIDAS_RESUMO:
+            if outra != cidade and outra in endereco:
+                problemas.append(
+                    "contradição cidade/endereço: cidade %s com endereço "
+                    "em %s" % (eff.get("cidade"), outra.title()))
+                break
+    # Repertório só com preferências realmente informadas.
+    if eff.get("estilos"):
+        if "repertório:" not in texto:
+            problemas.append("repertório informado ausente do resumo")
+        else:
+            for estilo in eff["estilos"]:
+                if _normalizar(estilo) not in texto:
+                    problemas.append("estilo %s ausente do resumo" % estilo)
+    # Nada interno, nunca valores.
+    for proibido in ("lead", "pendência", "pendencia", "aguarando",
+                     "confirmado", "nao_informado", "disponibilidade",
+                     "conflito", "r$"):
+        if proibido in texto:
+            problemas.append("termo interno/proibido no resumo: %s" % proibido)
+    return problemas
+
+
+def _comparar_proposta_llm(info, proposta):
+    """Compara a proposta do modelo com o resultado determinístico
+    (V2.2.4, shadow mode): para cada campo proposto, diz se o
+    determinístico concorda (mesmo valor), diverge (valor diferente) ou
+    se o modelo preencheu uma lacuna (o determinístico não resolveu)."""
+    concorda, diverge, lacuna = [], [], []
+    for campo, valor in (proposta or {}).items():
+        if campo == "observacao":
+            continue
+        det = info.get(campo)
+        if det is None:
+            lacuna.append(campo)
+        elif det == valor:
+            concorda.append(campo)
+        else:
+            diverge.append(campo)
+    return {"concorda": concorda, "diverge": diverge,
+            "lacuna_preenchida": lacuna}
     obs = est.get("observacoes") or ""
     if obs:
         obs = re.sub(
@@ -2645,6 +3083,25 @@ def _completar_estado(est):
         "termino_aproximado": False, "publico_maximo": False,
         "instrumentos_sugeridos": [], "som_solicitado": False,
         "em_casa": False,
+        # RENATA V2.2.4 — preferência de formação, região do local, data
+        # parcial, período, conteúdos já apresentados, geração da busca
+        # ao Maps, log do shadow mode do LLM, verificação do resumo.
+        "formacao_preferencia": None, "local_regiao": None,
+        "local_regiao_validada": False, "data_parcial": None,
+        "periodo": None, "conteudos_apresentados": [],
+        "local_busca_geracao": 0, "log_llm_shadow": [],
+        "resumo_verificacao": [],
+        # RENATA V2.2.4 — preferência de formação ("compacta"/"completa",
+        # sem presumir integrantes), região/referência do local, data
+        # parcial (dia sem mês), período do dia, conteúdos explicativos
+        # já apresentados (anti-repetição), geração da busca ao Maps
+        # (resposta atrasada nunca sobrescreve busca mais recente), log
+        # do shadow mode do LLM e verificação automática do resumo.
+        "formacao_preferencia": None, "local_regiao": None,
+        "local_regiao_validada": False, "data_parcial": None,
+        "periodo": None, "conteudos_apresentados": [],
+        "local_busca_geracao": 0, "log_llm_shadow": [],
+        "resumo_verificacao": [], "local_rebusca_apos_rejeicao": False,
     }
     for k, v in padroes.items():
         if k not in est:
@@ -2738,6 +3195,14 @@ def novo_estado(contato):
         "termino_aproximado": False, "publico_maximo": False,
         "instrumentos_sugeridos": [], "som_solicitado": False,
         "em_casa": False,
+        # RENATA V2.2.4 — preferência de formação, região do local, data
+        # parcial, período, conteúdos já apresentados, geração da busca
+        # ao Maps, log do shadow mode do LLM, verificação do resumo.
+        "formacao_preferencia": None, "local_regiao": None,
+        "local_regiao_validada": False, "data_parcial": None,
+        "periodo": None, "conteudos_apresentados": [],
+        "local_busca_geracao": 0, "log_llm_shadow": [],
+        "resumo_verificacao": [], "local_rebusca_apos_rejeicao": False,
         # RENATA V2 — estados persistentes, memória por evento e intenção.
         "estado_atendimento": "AUTOMATICO", "bloqueado": False,
         "bloqueio_motivo": None, "oportunidades": [],
@@ -3346,8 +3811,20 @@ class Renata:
         é o contexto que decide como "2h" será interpretado na resposta."""
         est["ultima_pergunta"] = campo
         cont = (est.get("perguntas_repetidas") or {}).get(campo, 0)
+        # V2.2.4 — conteúdo explicativo já apresentado NÃO se repete: a
+        # introdução da formação foi mandada DUAS vezes para a Kamily
+        # (teste 3 ao vivo, 11/12/2026) porque o "Certo" dela zerava o
+        # contador do anti-loop e a próxima pergunta voltava com a
+        # introdução. Uma vez apresentada, a pergunta usa a reformulação.
+        apresentados = est.setdefault("conteudos_apresentados", [])
+        if campo == "integrantes" and "formacao_intro" in apresentados:
+            est.setdefault("perguntas_repetidas", {})[campo] = min(cont + 1, 2)
+            return True, (msg_reformulada if msg_reformulada is not None
+                          else msg_normal)
         if cont == 0:
             est.setdefault("perguntas_repetidas", {})[campo] = 1
+            if campo == "integrantes" and "formacao_intro" not in apresentados:
+                apresentados.append("formacao_intro")
             return True, msg_normal
         if cont == 1:
             est["perguntas_repetidas"][campo] = 2
@@ -3373,6 +3850,12 @@ class Renata:
             partes.append(bairro)
         if cidade:
             partes.append(cidade)
+        elif est is not None:
+            # V2.2.4 — busca sem contexto geográfico: preferir a região
+            # usual (Recife) como PREFERÊNCIA inicial, nunca como
+            # restrição — o Places ordena os resultados de Recife
+            # primeiro, mas continua podendo devolver outros lugares.
+            partes.append("Recife, PE")
         consulta = ", ".join(partes)
         registro = {"texto_original": texto_original,
                     "nome_extraido": texto_local,
@@ -3381,6 +3864,12 @@ class Renata:
                     "consulta_enviada": consulta, "resultado": None,
                     "confirmacao_cliente": None,
                     "motivo_sem_pesquisa": None}
+        if est is not None:
+            # V2.2.4 — geração da busca: cada pesquisa ganha um número;
+            # a confirmação só vale para a geração atual — uma resposta
+            # atrasada da primeira consulta NUNCA sobrescreve dados de
+            # uma pesquisa mais recente.
+            est["local_busca_geracao"] = est.get("local_busca_geracao", 0) + 1
         try:
             import lugares as _lugares
             if hasattr(_lugares, "buscar_local_com_motivo"):
@@ -3398,7 +3887,29 @@ class Renata:
             if est is not None:
                 _registrar_places(est, registro)
             return None, registro
-        primeiro = resultados[0]
+        # V2.2.4 — localidade NÃO é estabelecimento: descarta resultados
+        # que são só a cidade (teste 2: "Camaragibe" apresentada como
+        # espaço; teste 3: "Ipojuca" substituiu a Praia de Muro Alto).
+        # Se só restar a cidade, não há candidato — o fluxo pede o
+        # estabelecimento (pendência para o produtor).
+        cidade_ref = _normalizar(cidade or "")
+        filtrados = [r for r in resultados
+                     if not cidade_ref
+                     or _normalizar(r.get("nome", "")) != cidade_ref]
+        if not filtrados:
+            registro["motivo_sem_pesquisa"] = "somente_cidade"
+            registro["resultado"] = {
+                "nome": resultados[0].get("nome"),
+                "endereco": resultados[0].get("endereco"),
+                "cidade": resultados[0].get("cidade"),
+                "bairro": resultados[0].get("bairro"),
+                "n_resultados": len(resultados)}
+            if est is not None:
+                _registrar_places(est, registro)
+            return None, registro
+        primeiro = dict(filtrados[0])
+        primeiro["_geracao"] = (est.get("local_busca_geracao", 0)
+                                if est is not None else 0)
         registro["resultado"] = {
             "nome": primeiro.get("nome"), "endereco": primeiro.get("endereco"),
             "cidade": primeiro.get("cidade"), "bairro": primeiro.get("bairro"),
@@ -3534,14 +4045,22 @@ class Renata:
         info = extrair(texto, referencia=agora,
                        pergunta=est.get("ultima_pergunta"))
 
-        # RENATA V2.2.3 — modelo de linguagem (arquitetura híbrida): o
-        # modelo só preenche LACUNAS da extração determinística — nunca
-        # sobrescreve um campo que o extrator já resolveu. Desligado por
-        # padrão (RENATA_LLM_ENABLED); sem chave de API não há chamada;
-        # qualquer falha (rede, timeout, JSON inválido) cai de volta para o
-        # caminho determinístico. A mescla vem ANTES da anáfora, para que
-        # uma confirmação anafórica detectada pelo modelo também resolva
-        # do histórico.
+        # RENATA V2.2.4 — modelo de linguagem, FASES do marketing
+        # (11/12/2026): Fase 1 "observacao" (shadow mode — o modelo
+        # interpreta mas NÃO modifica a conversa; a comparação com o
+        # resultado determinístico vai para log_llm_shadow); Fase 2
+        # "controlada" (ativação controlada, só números autorizados) e
+        # Fase 3 "homologacao" (homologação definitiva) mesclam como
+        # hoje. O modelo só interpreta (gírias, erros de digitação,
+        # intenções, correções, respostas curtas, preferências,
+        # ambiguidades). O código determinístico continua decidindo:
+        # validar datas, calcular horários/duração, Agenda, Maps, regras
+        # comerciais, handoff ao Alex, resumo a partir de dados validados.
+        # Desligado por padrão (RENATA_LLM_ENABLED); sem chave de API não
+        # há chamada; qualquer falha (rede, timeout, JSON inválido) cai de
+        # volta para o caminho determinístico. A mescla vem ANTES da
+        # anáfora, para que uma confirmação anafórica detectada pelo
+        # modelo também resolva do histórico.
         if _LLM_DISPONIVEL:
             try:
                 campos_faltantes = [c for c in CAMPOS_ESTADO
@@ -3554,7 +4073,22 @@ class Renata:
                         "campos_faltantes": campos_faltantes,
                     },
                     provider=self.llm, config=self.llm_config)
-                if proposta:
+                fase_llm = ((self.llm_config or {}).get("fase")
+                            or "observacao")
+                if proposta and fase_llm == "observacao":
+                    # Shadow mode: registra a comparação e NÃO mescla — a
+                    # conversa continua só com o determinístico.
+                    est.setdefault("log_llm_shadow", []).append({
+                        "em": agora.isoformat(),
+                        "mensagem": texto,
+                        "ultima_pergunta": est.get("ultima_pergunta"),
+                        "proposta_llm": proposta,
+                        "resultado_deterministico": {
+                            k: info.get(k) for k in sorted(info)
+                            if info.get(k) is not None},
+                        "comparacao": _comparar_proposta_llm(info, proposta),
+                    })
+                elif proposta:
                     info, preenchidos = mesclar_llm(info, proposta)
                     for campo in preenchidos:
                         est.setdefault("campo_origem", {})[campo] = "llm"
@@ -3568,6 +4102,17 @@ class Renata:
         if info.get("confirmacao_anaforica") and est.get("ultima_pergunta"):
             campo_anafora = est["ultima_pergunta"]
             resolvido = _resolver_anafora(est, campo_anafora)
+            if resolvido is not None:
+                valor_anafora, aprox_anafora = resolvido
+                # V2.2.4 — anáfora de local NUNCA resolve para a cidade
+                # (teste 3: "Ipojuca" virou o local) nem para palavra sem
+                # evidência de lugar ("aguardo", "isso").
+                if campo_anafora == "local" and (
+                        _normalizar(valor_anafora) ==
+                        _normalizar(est.get("cidade") or "") or
+                        _normalizar(valor_anafora).split()[0]
+                        in _LOCAL_EXCLUSOES):
+                    resolvido = None
             if resolvido is not None:
                 valor_anafora, aprox_anafora = resolvido
                 if info.get(campo_anafora) is None:
@@ -3797,7 +4342,9 @@ class Renata:
         # já existe com vazio).
         for campo in ("nome", "data", "cidade", "bairro", "local", "endereco",
                       "horario", "duracao", "tipo_evento", "som_no_local",
-                      "ambiente", "publico", "integrantes"):
+                      "ambiente", "publico", "integrantes",
+                      # V2.2.4 — preferência de formação e região do local.
+                      "formacao_preferencia", "local_regiao"):
             if info.get(campo) is not None:
                 valor = info[campo]
                 # RENATA V2.1 — repetição abreviada do mesmo local ("na
@@ -3811,10 +4358,35 @@ class Renata:
                                  else valor)
                 # V2.2.3 — o cliente mudou o local: a busca do Maps e a
                 # validação anteriores não valem para o novo nome.
-                if campo == "local" and est.get("local") \
+                # V2.2.4 — correção de local OU de cidade invalida TUDO
+                # que veio do Maps (bairro, endereço, confirmação) e
+                # volta a etapa para 5 (nova busca com a cidade corrigida
+                # como referência). Teste 1 ao vivo: a correção "é na
+                # balrom aqui mesm em recife" não invalidou o Rio.
+                if campo in ("local", "cidade") and est.get(campo) \
+                        and est[campo] != valor \
+                        and (est.get("local_validado")
+                             or (est.get("campo_origem") or {}).get(campo) == "maps"
+                             or (est.get("campo_origem") or {}).get("local") == "maps"):
+                    _invalidar_localizacao_maps(est, info)
+                    est["etapa"] = min(est.get("etapa", 5), 5)
+                elif campo == "local" and est.get("local") \
                         and est["local"] != valor:
                     est["local_busca_feita"] = False
                     est["local_validado"] = False
+                    # V2.2.4 — local novo (mesmo sem origem Maps) precisa
+                    # de busca no Maps: volta a etapa para 5. Sem isso, o
+                    # novo nome ficava sem validação (teste 2 ao vivo:
+                    # "Pub Pizza" nunca foi buscado depois de "Camaragibe"
+                    # ter virado local por engano).
+                    est["etapa"] = min(est.get("etapa", 5), 5)
+                elif campo == "local" and not est.get("local") \
+                        and est.get("etapa", 5) > 5:
+                    # V2.2.4 — primeiro local informado DEPOIS da etapa 5
+                    # (o cliente disse a cidade primeiro e o espaço
+                    # depois, teste 2 ao vivo): volta para 5 para buscar
+                    # e validar o local no Maps.
+                    est["etapa"] = 5
                 est[campo] = valor
                 # V2.2.3 — origem do valor (rastreabilidade da ficha).
                 if campo not in (est.get("campo_origem") or {}):
@@ -3840,7 +4412,7 @@ class Renata:
                 if campo == "local" and info.get("local_texto_original"):
                     est["local_texto_original"] = info["local_texto_original"]
                 est.setdefault("perguntas_repetidas", {})[campo] = 0
-                if campo in ("cidade", "bairro"):
+                if campo in ("cidade", "bairro", "local_regiao"):
                     est["perguntas_repetidas"]["cidade_bairro"] = 0
                 # RENATA V2.2.2 — o campo perguntado foi respondido: a
                 # pergunta não vale mais para a próxima mensagem.
@@ -3850,6 +4422,57 @@ class Renata:
             est["data_indefinida"] = True
         if info.get("em_casa"):
             est["em_casa"] = True
+        # V2.2.4 — data PARCIAL (dia sem mês): reconhece a parte recebida
+        # e pergunta só o que falta; quando dia + mês se juntam, vira
+        # data definitiva (com rolagem para o próximo ano se já passou).
+        if info.get("data_parcial"):
+            parcial = dict(est.get("data_parcial") or {})
+            parcial.update(info["data_parcial"])
+            if parcial.get("dia") and parcial.get("mes"):
+                try:
+                    d = datetime(agora.year, parcial["mes"], parcial["dia"])
+                    if d < agora:
+                        d = datetime(agora.year + 1, parcial["mes"],
+                                    parcial["dia"])
+                    est["data"] = d.strftime("%d/%m/%Y")
+                    est["data_parcial"] = None
+                    _set_campo_estado(est, "data", "CONFIRMADO")
+                    est.setdefault("perguntas_repetidas", {})["data"] = 0
+                    _limpar_pendencias_campo(est, "data")
+                except ValueError:
+                    est["data_parcial"] = parcial
+            else:
+                est["data_parcial"] = parcial
+                _set_campo_estado(est, "data", "PARCIAL")
+        # V2.2.4 — confirmação do mês sugerido: "sim"/"isso mesmo" como
+        # resposta à pergunta da data parcial ("Dia 14 agora de dezembro
+        # mesmo?") confirma o mês corrente.
+        if (not est.get("data") and (est.get("data_parcial") or {}).get("dia")
+                and not (est.get("data_parcial") or {}).get("mes")
+                and est.get("ultima_pergunta") == "data"
+                and re.search(r"^(sim|isso mesmo|exatamente|isso aí|"
+                              r"isso ai|é isso|e isso|pode ser)\s*[.!?]*$",
+                              _normalizar(texto))):
+            dia = est["data_parcial"]["dia"]
+            try:
+                d = datetime(agora.year, agora.month, dia)
+                if d < agora:
+                    d = datetime(agora.year + 1, agora.month, dia)
+                est["data"] = d.strftime("%d/%m/%Y")
+                est["data_parcial"] = None
+                _set_campo_estado(est, "data", "CONFIRMADO")
+                est.setdefault("perguntas_repetidas", {})["data"] = 0
+                _limpar_pendencias_campo(est, "data")
+                est["ultima_pergunta"] = None
+            except ValueError:
+                pass
+        # V2.2.4 — período do dia: registrado da menção explícita; um
+        # horário concreto no mesmo turno (ou depois) substitui o período
+        # — o resumo NUNCA mostra "período da tarde" e "20h" juntos.
+        if info.get("periodo"):
+            est["periodo"] = info["periodo"]
+        if info.get("horario"):
+            est["periodo"] = None
         # V2.2.3 — esclarecimento residência × estabelecimento: a Renata
         # perguntou onde o show acontece; a resposta decide.
         if est.get("local_tipo") == "a_confirmar":
@@ -3970,11 +4593,63 @@ class Renata:
         # preenche cidade/bairro/endereço do candidato; 'nao' descarta e a
         # etapa 5 pergunta cidade/bairro; qualquer outra coisa é dado novo
         # (extrair() já rodou) e a confirmação NÃO se repete.
+        # V2.2.4 — (a) guarda de geração: uma confirmação só vale para o
+        # candidato da busca MAIS RECENTE (resposta atrasada nunca
+        # sobrescreve dados de uma pesquisa mais recente); (b) REGIÃO: se
+        # o candidato é uma região (ex.: "Praia de Muro Alto"), o "sim"
+        # registra a região + endereço e o local fica a confirmar (o
+        # estabelecimento dentro da região); (c) CIDADE: se o candidato é
+        # só a cidade, rejeita (cidade não é estabelecimento).
         if est.get("local_candidato") is not None:
             cand = est["local_candidato"]
             est["local_candidato"] = None
             resp = self._interpretar_confirmacao_local(texto)
-            if resp == "sim":
+            geracao_ok = (cand.get("_geracao") is None
+                          or cand.get("_geracao")
+                          == est.get("local_busca_geracao", 0))
+            if not geracao_ok:
+                resp = None
+            if resp == "sim" and _normalizar(cand.get("nome", "")) == \
+                    _normalizar(est.get("cidade") or ""):
+                # O candidato É a cidade: rejeita como estabelecimento.
+                resp = "nao"
+                est["local"] = None
+                est["pendencias"] = list(dict.fromkeys(
+                    (est.get("pendencias") or []) +
+                    ["estabelecimento — confirmar o espaço do evento "
+                     "(produtor)"]))
+            if resp == "sim" and _eh_resultado_regiao(cand, est):
+                # Região confirmada: registra região + cidade/bairro/
+                # endereço, mas o LOCAL fica a confirmar. O nome extraído
+                # ("Muro Alto") move para a região; o local é limpo.
+                if cand.get("nome"):
+                    est["local_regiao"] = cand["nome"]
+                    _set_campo_estado(est, "local_regiao", "CONFIRMADO")
+                    est["local_regiao_validada"] = True
+                est["local"] = None
+                if cand.get("cidade"):
+                    est["cidade"] = cand["cidade"]
+                    _set_campo_estado(est, "cidade", "CONFIRMADO")
+                    est.setdefault("perguntas_repetidas", {})["cidade_bairro"] = 0
+                if cand.get("bairro"):
+                    est["bairro"] = cand["bairro"]
+                    _set_campo_estado(est, "bairro", "CONFIRMADO")
+                    est.setdefault("perguntas_repetidas", {})["cidade_bairro"] = 0
+                if cand.get("endereco"):
+                    est["endereco"] = cand["endereco"]
+                    _set_campo_estado(est, "endereco", "CONFIRMADO")
+                est.setdefault("campo_origem", {})["local_regiao"] = "maps"
+                est.setdefault("campo_origem", {})["endereco"] = "maps"
+                est["pendencias"] = list(dict.fromkeys(
+                    (est.get("pendencias") or []) +
+                    ["estabelecimento dentro da região %s — confirmar "
+                     "o espaço do evento (produtor)"
+                     % est.get("local_regiao")]))
+                for registro in (est.get("log_places") or []):
+                    if registro.get("confirmacao_cliente") is None:
+                        registro["confirmacao_cliente"] = "sim"
+                        break
+            elif resp == "sim":
                 if cand.get("nome"):
                     est["local"] = cand["nome"]
                     _set_campo_estado(est, "local", "CONFIRMADO")
@@ -3994,6 +4669,7 @@ class Renata:
                 # perguntado de novo).
                 est["local_validado"] = True
                 est["local_tipo"] = "estabelecimento"
+                est["local_rebusca_apos_rejeicao"] = False
                 est.setdefault("campo_origem", {})["local"] = "maps"
                 est.setdefault("campo_origem", {})["endereco"] = "maps"
                 _limpar_pendencias_campo(est, "local")
@@ -4012,6 +4688,16 @@ class Renata:
                     if registro.get("confirmacao_cliente") is None:
                         registro["confirmacao_cliente"] = "nao"
                         break
+                # V2.2.4 — rejeição COM correção (a mensagem trouxe cidade
+                # ou local, ex.: "na verdade não é esse, é na balrom aqui
+                # mesm em recife"): a busca É refeita com a referência
+                # corrigida — uma só vez por correção (o flag evita o loop
+                # de confirmação). Sem correção na mensagem, a busca não é
+                # refeita (regra V2.2.3).
+                if (info.get("cidade") or info.get("local")) \
+                        and not est.get("local_rebusca_apos_rejeicao"):
+                    est["local_busca_feita"] = False
+                    est["local_rebusca_apos_rejeicao"] = True
 
         # Espelha o evento na oportunidade ativa (memória por evento).
         self._atualizar_oportunidade_ativa(est)
@@ -4115,6 +4801,20 @@ class Renata:
         if resultado_intervalo is not None:
             self._aplicar_resultado_agenda(est, [], resultado_intervalo,
                                            silencioso=True)
+
+        # V2.2.4 — "Eu ja falei" (teste 1 ao vivo, 11/12/2026: o cliente
+        # já tinha dito o dia 14 e a Renata perguntou a data de novo):
+        # reconhece o que foi dito e pede só o mês, sem consultar a
+        # agenda com data ambígua.
+        if info.get("ja_falei") and not est.get("data") \
+                and (est.get("data_parcial") or {}).get("dia") \
+                and _campo_pendente(est, "data"):
+            dia = est["data_parcial"]["dia"]
+            est["ultima_pergunta"] = "data"
+            self.salvar()
+            return {"acao": "confirmar_mes",
+                    "mensagens": [MSG_DATA_JA_FALEI % dia],
+                    "estado": est}
 
         # RENATA V2.2 — desvio de preço (humanização, marketing 11/12/2026):
         # 1ª pergunta de preço: em vez do texto formal, a Renata desvia
@@ -4278,8 +4978,18 @@ class Renata:
                 if est["data"] is None and not est["data_indefinida"] \
                         and _estado_campo(est, "data") not in (
                             "INDEFINIDO_PELO_CLIENTE", "PENDENTE_HUMANO"):
-                    deve, msg = self._perguntar_campo(
-                        est, "data", MSG_DATA, MSG_DATA_REFORM)
+                    # V2.2.4 — data PARCIAL: reconhece a parte já recebida
+                    # e pergunta só o que falta ("Dia 14 agora de dezembro
+                    # mesmo?"). Nunca consulta a agenda com mês ambíguo.
+                    if (est.get("data_parcial") or {}).get("dia"):
+                        msg_parcial = MSG_DATA_PARCIAL % (
+                            est["data_parcial"]["dia"],
+                            _nome_mes(agora.month))
+                        deve, msg = self._perguntar_campo(
+                            est, "data", msg_parcial, msg_parcial)
+                    else:
+                        deve, msg = self._perguntar_campo(
+                            est, "data", MSG_DATA, MSG_DATA_REFORM)
                     if deve:
                         msgs.append(msg)
                         est["status"] = "03"
@@ -4385,6 +5095,14 @@ class Renata:
                                 self.salvar()
                                 return {"acao": "confirmar_local",
                                         "mensagens": msgs, "estado": est}
+                        elif _reg.get("motivo_sem_pesquisa") == "somente_cidade":
+                            # V2.2.4 — a busca só devolveu a cidade: cidade
+                            # não é estabelecimento — o espaço do evento
+                            # fica a confirmar (produtor).
+                            est["pendencias"] = list(dict.fromkeys(
+                                (est.get("pendencias") or []) +
+                                ["estabelecimento — confirmar o espaço do "
+                                 "evento (produtor)"]))
                     if _falta_localizacao(est):
                         reform = (
                             "Só pra confirmar, o evento é no %s — em qual "
@@ -4398,7 +5116,49 @@ class Renata:
                             return {"acao": "perguntar_cidade_bairro",
                                     "mensagens": msgs, "estado": est}
                         est["etapa"] = 6
-                # Endereço completo: só depois de cidade E bairro, OPCIONAL e
+                elif est.get("local_regiao") \
+                        and not est.get("local_regiao_validada") \
+                        and not est.get("local_busca_feita"):
+                    # V2.2.4 — região sem estabelecimento (ex.: "Muro Alto,
+                    # em Ipojuca"): a região é buscada no Maps para
+                    # confirmar (a confirmação preserva o endereço da
+                    # região; o estabelecimento dentro dela fica a
+                    # identificar — região NÃO é o lugar do show).
+                    est["local_busca_feita"] = True
+                    cand, _reg = self._buscar_local_candidato(
+                        est["local_regiao"], cidade=est.get("cidade"),
+                        bairro=est.get("bairro"), est=est,
+                        texto_original=est.get("local_regiao"))
+                    if cand is not None:
+                        msg_conf = self._mensagem_confirmacao_local(cand)
+                        if msg_conf:
+                            est["local_candidato"] = cand
+                            msgs.append(msg_conf)
+                            est["status"] = "03"
+                            self.salvar()
+                            return {"acao": "confirmar_local",
+                                    "mensagens": msgs, "estado": est}
+                elif est.get("local_regiao") \
+                        and est.get("local_regiao_validada") \
+                        and not est.get("local"):
+                    # V2.2.4 — região confirmada, estabelecimento a
+                    # identificar: hotel, condomínio, resort, residência
+                    # ou outro espaço dentro da região.
+                    deve, msg = self._perguntar_campo(
+                        est, "local",
+                        "E dentro de %s, qual é o espaço do evento? "
+                        "(hotel, condomínio, resort, residência ou outro)"
+                        % est["local_regiao"],
+                        "Só me diz o nome do espaço dentro de %s, por "
+                        "favor — hotel, condomínio, resort ou residência?"
+                        % est["local_regiao"])
+                    if deve:
+                        msgs.append(msg)
+                        est["status"] = "03"
+                        self.salvar()
+                        return {"acao": "perguntar_local",
+                                "mensagens": msgs, "estado": est}
+                    est["etapa"] = 6
                 # NÃO bloqueante — é perguntado uma só vez, junto com a
                 # próxima pergunta do fluxo. Se o cliente não responder, a
                 # pendência é marcada no processamento da mensagem seguinte
@@ -4416,6 +5176,15 @@ class Renata:
                         if self._tem_pergunta_pendente_a_frente(est):
                             msgs.append(MSG_ENDERECO)
                             est["endereco_perguntado"] = True
+                # V2.2.4 — só a cidade, sem estabelecimento: a cidade NÃO
+                # é o lugar do show — o espaço fica a confirmar (produtor).
+                if not est.get("local") and est.get("cidade") \
+                        and not est.get("local_regiao") \
+                        and not est.get("em_casa"):
+                    est["pendencias"] = list(dict.fromkeys(
+                        (est.get("pendencias") or []) +
+                        ["estabelecimento — confirmar o espaço do "
+                         "evento (produtor)"]))
                 est["etapa"] = 6
             elif etapa == 6:  # horário
                 if not est["horario"] and _campo_pendente(est, "horario"):
@@ -4530,7 +5299,13 @@ class Renata:
                                 "mensagens": msgs, "estado": est}
                 est["etapa"] = 11
             elif etapa == 11:  # formação
+                # V2.2.4 — a preferência ("Completa") TAMBÉM resolve a
+                # formação: sem ela, o "Completa" da Kamily (teste 3)
+                # deixava integrantes vazio, a pergunta se repetia e o
+                # resumo ficava sem formação (3/3 respondidas, 0/3 no
+                # resumo).
                 if not est["integrantes"] and not est["instrumentos_adicionais"] \
+                        and not est.get("formacao_preferencia") \
                         and _campo_pendente(est, "integrantes"):
                     if info.get("indeciso_formacao"):
                         rec, _ = recomendar_formacao(est["estilos"], None,
@@ -4580,10 +5355,17 @@ class Renata:
                 if not est.get("videos_enviados"):
                     videos = selecionar_videos(est["tipo_evento"], est["estilos"],
                                                est["integrantes"])
+                    # V2.2.4 — nunca repetir vídeos já enviados na conversa.
+                    ja_enviados = {v.get("id") for v in
+                                   (est.get("videos_enviados") or [])}
+                    videos = [v for v in videos if v["id"] not in ja_enviados]
                     est["videos_enviados"] = videos
                     msgs.append(MSG_VIDEOS)
                     for v in videos:
                         msgs.append("🎬 %s\n%s" % (v["descricao"], v["url"]))
+                    # V2.2.4 — link do Instagram como complemento (marketing,
+                    # 11/12/2026): depois dos vídeos, antes do resumo.
+                    msgs.append(MSG_VIDEOS_COMPLEMENTO)
                 est["etapa"] = 13
             elif etapa == 13:  # encaminhamento ao produtor (mesmo chat)
                 # Modelo do Adilson (10/12/2026): brow e Alex usam o MESMO
@@ -4595,6 +5377,14 @@ class Renata:
                 msgs.append(MSG_ENCAMINHAMENTO)
                 ficha_chat = gerar_resumo(est)
                 est["ficha_chat"] = ficha_chat
+                # V2.2.4 — VERIFICAÇÃO AUTOMÁTICA do resumo antes de gerar:
+                # compara os campos estruturados validados com o texto do
+                # resumo (data, horário, duração, formação, som, endereço
+                # corrigido, cidade/endereço sem contradições, repertório,
+                # nada interno, nunca valores). Problemas vão para o estado
+                # (auditoria) — o resumo é enviado mesmo assim, porque a
+                # verificação é um alarme de integridade, não um bloqueio.
+                est["resumo_verificacao"] = _verificar_resumo(est, ficha_chat)
                 msgs.append(ficha_chat)
                 msgs.append(msg_passagem(est.get("nome")))
                 est["status"] = "05"
