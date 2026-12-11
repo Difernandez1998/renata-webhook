@@ -75,8 +75,7 @@ PADRAO = {
     "port": 8793,
     "dry_run": True,               # True = não envia nada pela API
     "modo_teste": True,            # True = só responde ao allowlist
-    "teste_allowlist": [],  # SANITIZADO p/ GitHub: o allowlist real vem
-    # da variavel de ambiente RENATA_TESTE_ALLOWLIST no Render.
+    "teste_allowlist": [],  # SANITIZADO p/ GitHub: allowlist real vem da env var RENATA_TESTE_ALLOWLIST
     "estado_dir": os.path.join(BASE_DIR, "estado"),
     "audio_dir": os.path.join(BASE_DIR, "audio"),
     "log_dir": os.path.join(BASE_DIR, "logs"),
@@ -96,7 +95,7 @@ MSG_AUDIO_TEXTO = (
 LIMITE_TEXTO = 4096
 
 # Versão do webhook (exposta em /health, /metrics e /painel).
-VERSAO = "2.2.2-v2.2.2"
+VERSAO = "2.2.3-v2.2.3"
 
 # Páginas públicas exigidas pela Meta para publicar o app (Política de
 # Privacidade e Exclusão de Dados). Servidas pelo próprio webhook em

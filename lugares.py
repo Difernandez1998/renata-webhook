@@ -134,20 +134,32 @@ def buscar_local(texto, http_post=None):
     O parametro http_post existe para testes (fake com a mesma assinatura
     de requests.post).
     """
+    resultados, _motivo = buscar_local_com_motivo(texto, http_post=http_post)
+    return resultados
+
+
+def buscar_local_com_motivo(texto, http_post=None):
+    """Como buscar_local, mas retorna (resultados, motivo): motivo é None
+    quando a busca aconteceu, ou um enum quando não pesquisou/falhou
+    ("texto_vazio", "desabilitado", "sem_chave", "teto_diario",
+    "erro_rede", "erro_http", "json_invalido", "sem_resultados").
+    V2.2.3 — o motivo é o dado mais valioso do log: nos testes ao vivo a
+    busca nunca aconteceu e não havia como distinguir "nunca chamado" de
+    "chamado e falhou". A chave NUNCA aparece no motivo nem nos logs."""
     if not texto or not str(texto).strip():
-        return []
+        return [], "texto_vazio"
     if os.environ.get("GOOGLE_PLACES_ENABLED", "true").strip().lower() in (
         "false",
         "0",
         "no",
         "off",
     ):
-        return []
+        return [], "desabilitado"
     chave = os.environ.get("GOOGLE_PLACES_API_KEY", "").strip()
     if not chave:
-        return []
+        return [], "sem_chave"
     if _teto_atingido():
-        return []
+        return [], "teto_diario"
 
     max_resultados = _ler_inteiro_env(
         "PLACES_MAX_RESULTS", _PADRAO_MAX_RESULTS, minimo=1, maximo=20
@@ -171,18 +183,18 @@ def buscar_local(texto, http_post=None):
         )
     except Exception as exc:  # noqa: BLE001 - qualquer erro de rede -> []
         logger.warning("Google Places: erro de rede ao buscar local: %s", exc)
-        return []
+        return [], "erro_rede"
     try:
         if getattr(resposta, "status_code", None) != 200:
             logger.warning(
                 "Google Places: HTTP %s ao buscar local; atendimento segue sem o Maps.",
                 getattr(resposta, "status_code", "?"),
             )
-            return []
+            return [], "erro_http"
         dados = resposta.json()
     except Exception as exc:  # noqa: BLE001 - JSON invalido -> []
         logger.warning("Google Places: resposta invalida da API: %s", exc)
-        return []
+        return [], "json_invalido"
 
     resultados = []
     for lugar in (dados or {}).get("places") or []:
@@ -191,7 +203,9 @@ def buscar_local(texto, http_post=None):
             resultados.append(normalizado)
         if len(resultados) >= max_resultados:
             break
-    return resultados
+    if not resultados:
+        return [], "sem_resultados"
+    return resultados, None
 
 
 def mensagem_confirmacao_local(resultado):
