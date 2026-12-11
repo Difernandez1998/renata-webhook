@@ -262,6 +262,21 @@ def interpretar_resposta_confirmacao(texto):
         "e esse mesmo",
         "e esse",
         "isso mesmo",
+        # V2.2.5 — "esse mesmo" SEM o "e" (Teste 1 ao vivo, 11/12/2026):
+        # o cliente confirmou o Di Branco com "esse mesmo!" e o código
+        # real não reconheceu — só "e esse mesmo" estava na lista. Sem
+        # o reconhecimento, o candidato foi descartado, o local ficou
+        # sem validação e cada mensagem seguinte gerou uma busca nova
+        # no Maps (Visconde, IRAQ). Também "aqui mesmo" / "vai ser aqui
+        # mesmo" (o cliente confirmando o lugar que já está na tela).
+        "esse mesmo",
+        "esse ai",
+        "esse aí",
+        "esse é",
+        "é esse",
+        "esse",
+        "vai ser aqui mesmo",
+        "aqui mesmo",
         # V2.2.4 — "Isso" pelado (resposta à pergunta de confirmação do
         # local) É um sim: no teste 3 ao vivo (11/12/2026, Kamily) o
         # "Isso" não foi reconhecido, o candidato (Praia de Muro Alto)

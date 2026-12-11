@@ -74,12 +74,18 @@ _CAMPOS_LLM = {
     # sem presumir nº de integrantes) e região/referência do local
     # (ex.: "Muro Alto" — região, não estabelecimento).
     "formacao_preferencia", "local_regiao",
+    # V2.2.5 — ocasião em texto livre (a ocasião informada é preservada
+    # e a categoria comercial validada) e tipo de espaço.
+    "ocasiao_informada", "categoria_comercial", "ambiente_tipo",
 }
 
 _TIPOS_VALIDOS = {
     "aniversario", "casamento", "confraternizacao", "corporativo",
     "formatura", "quinze_anos", "reveillon", "sao_joao", "prefeitura",
     "bar",
+    # V2.2.5 — ocasião livre: o modelo propõe "outros" e a ocasião
+    # informada vai em ocasiao_informada (ex.: "Despedida de solteira").
+    "outros",
 }
 _ESTILOS_VALIDOS = {
     "sertanejo", "forro", "brega", "axe", "pagode", "rock", "mpb",
@@ -97,7 +103,14 @@ SYSTEM_PROMPT = (
     "fora dele), com os campos que conseguir identificar com segurança na "
     "mensagem. Campos possíveis: tipo_evento (aniversario, casamento, "
     "confraternizacao, corporativo, formatura, quinze_anos, reveillon, "
-    "sao_joao, prefeitura, bar), data (DD/MM/AAAA), horario (HH:MM, 24h), "
+    "sao_joao, prefeitura, bar, outros — 'outros' quando a ocasião não "
+    "está na lista, ex.: despedida de solteira; nesse caso preencha "
+    "também ocasiao_informada com a ocasião como o cliente disse e "
+    "categoria_comercial com 'Evento particular'), ocasiao_informada "
+    "(texto da ocasião quando tipo_evento é 'outros'), "
+    "categoria_comercial ('Evento particular' quando tipo_evento é "
+    "'outros'), ambiente_tipo (tipo de espaço: salão de festas, sítio, "
+    "buffet, etc., quando o cliente descreve o espaço), data (DD/MM/AAAA), horario (HH:MM, 24h), "
     "horario_aproximado (true/false), duracao (ex.: '2 hora(s)', "
     "'90 minutos'), cidade, bairro, local, endereco, publico (número "
     "inteiro de convidados), publico_maximo (true quando o número é um "
@@ -347,7 +360,8 @@ def validar_proposta_llm(proposta):
             if isinstance(valor, bool):
                 valido[campo] = valor
         elif campo in ("cidade", "bairro", "local", "endereco", "observacao",
-                       "local_regiao"):
+                       "local_regiao", "ocasiao_informada",
+                       "categoria_comercial", "ambiente_tipo"):
             if isinstance(valor, str) and valor.strip():
                 valido[campo] = valor.strip()
         elif campo == "formacao_preferencia":
