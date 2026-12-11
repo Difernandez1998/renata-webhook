@@ -587,7 +587,15 @@ def extrair(texto, referencia=None):
         out["desiste"] = True
     if re.search(r"quanto (vocês )?pagam|quanto custa (pra vocês|para vocês)|custo de vocês|margem|lucro de vocês|quanto (o|a) (tecladista|baterista|guitarrista) (ganha|recebe)", t):
         out["pede_info_confidencial"] = True
-    if re.search(r"quanto custa|qual o (cachê|cache|preço|preco|valor)|quanto vocês cobram", t):
+    # Correção 11/12/2026 (bug do print 01:31): "quero saber de valores" e
+    # "ver os valores para um evento dia 01/02" NÃO eram detectados como
+    # pergunta de preço — o extrair() devolvia {} para a primeira e só a
+    # data para a segunda — e o cliente ficava em silêncio na etapa 2.
+    # "valor(es)/preço/quanto/custa/cobram/orçamento" agora contam como
+    # pergunta de preço, sem enviar valores (a Renata nunca negocia preço).
+    if re.search(r"quanto custa|qual o (cachê|cache|preço|preco|valor)|"
+                 r"quanto vocês cobram|valor(es)?|preço|preco|"
+                 r"\bquanto\b|custa(m)?|cobram|orçamento|orcamento", t):
         out["pergunta_preco"] = True
     if re.search(r"não sei|nao sei|indeciso|indecisa|não tenho ideia|nao tenho ideia", t) and ("formação" in t or "formacao" in t or "integrantes" in t):
         out["indeciso_formacao"] = True
@@ -723,6 +731,30 @@ def gerar_ficha(estado, para_chat=False):
 # ---------------------------------------------------------------------------
 # Máquina de estados por contato
 # ---------------------------------------------------------------------------
+def _tem_info_util(info, est=None):
+    """True quando a mensagem (ou o estado já acumulado) traz informação
+    útil para a qualificação: data, tipo de evento, pergunta de preço,
+    horário, local, público, estilos, formação etc.
+
+    Correção 11/12/2026 (bug do print 01:14/01:25/01:31): sem isto, um
+    cliente que já tinha dado a data e perguntado o preço ficava preso na
+    etapa 2 — processar() retornava aguardar_cliente com mensagens=[] —
+    e, após um reinício do Render (estado perdido), recebia a saudação
+    de novo. Com informação útil, a etapa 2 é pulada: ja_conhece fica
+    como não informado e o fluxo segue para a etapa 3."""
+    chaves = ("data", "data_indefinida", "tipo_evento", "pergunta_preco",
+              "horario", "local", "cidade", "bairro", "publico", "estilos",
+              "integrantes", "som_no_local", "ambiente", "duracao", "nome")
+    if any(info.get(c) for c in chaves):
+        return True
+    if est:
+        acumuladas = ("data", "tipo_evento", "cidade", "local", "horario",
+                      "duracao", "publico", "estilos", "integrantes")
+        if any(est.get(c) for c in acumuladas):
+            return True
+    return False
+
+
 def novo_estado(contato):
     return {
         "contato": contato, "nome": None, "origem": None, "status": "01",
@@ -897,19 +929,36 @@ class Renata:
                 est["instrumentos_adicionais"] + info["instrumentos_adicionais"]))
 
         # Primeira mensagem comercial -> recepção (etapa 01).
+        # Correção 11/12/2026 (bug do print 01:31): se a primeira mensagem
+        # já traz informação útil (data, tipo, pergunta de preço...), não
+        # desperdiçar o turno só com a saudação — ela vai junto com a
+        # próxima pergunta útil, no mesmo turno. Sem isso, após um reinício
+        # do Render (estado perdido) o cliente que já tinha dado a data
+        # recebia a saudação de novo e ficava preso na etapa 2 em silêncio.
+        msgs_iniciais = []
         if est["etapa"] == 1:
             est["status"] = "02"
             est["etapa"] = 2
-            self.salvar()
-            return {"acao": "recepcao", "mensagens": [MSG_RECEPCAO],
-                    "estado": est}
+            if not _tem_info_util(info):
+                self.salvar()
+                return {"acao": "recepcao", "mensagens": [MSG_RECEPCAO],
+                        "estado": est}
+            msgs_iniciais = [MSG_RECEPCAO]
 
         # Avança pelas etapas, pulando as já respondidas (não repetir perguntas).
-        msgs = []
+        msgs = msgs_iniciais
         while True:
             etapa = est["etapa"]
             if etapa == 2:  # conexão (conhece / não conhece)
                 if est["ja_conhece"] is None:
+                    # Correção 11/12/2026 (bug do print 01:25): a mensagem
+                    # já trouxe data/tipo/pergunta de preço (ou o estado já
+                    # tem esses dados de um turno anterior) — NÃO ficar em
+                    # silêncio e NÃO repetir a saudação. Trata ja_conhece
+                    # como não informado e segue para a etapa 3.
+                    if _tem_info_util(info, est):
+                        est["etapa"] = 3
+                        continue
                     est["status"] = "03"
                     self.salvar()
                     return {"acao": "aguardar_cliente", "mensagens": msgs,
