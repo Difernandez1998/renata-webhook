@@ -81,7 +81,29 @@ MSG_RECEPCAO = (
 # ("Oii, Pedro! ..."). Sem nome, a saudação padrão (MSG_RECEPCAO).
 # O texto personalizado mantém "Prazer, sou a Renata" para não quebrar
 # os testes que verificam a saudação por esse trecho.
-def msg_recepcao(nome=None):
+# RENATA V2.2.2 — adaptação do tom ao perfil do cliente (marketing,
+# parecer 11/12/2026 ~16:28): humanização é demonstrar atenção ao que o
+# cliente diz — não é só emoji, alongamento ou "meu amigo" para todo
+# mundo. Perfil formal: espelha a saudação do cliente ("Bom dia"/"Boa
+# tarde"/"Boa noite") e trata no plural ("vocês"). Todas as variantes
+# mantêm "Prazer, sou a Renata".
+def _saudacao_cliente(texto):
+    """Palavra de saudação do cliente ("Bom dia"/"Boa tarde"/"Boa noite")
+    ou None. Usada para espelhar a saudação no tom formal (V2.2.2)."""
+    m = re.search(r"\b(bom dia|boa tarde|boa noite)\b", (texto or "").lower())
+    if m:
+        return m.group(1).capitalize()
+    return None
+
+
+def msg_recepcao(nome=None, perfil=None, saudacao=None):
+    if perfil == "formal":
+        saud = saudacao or "Olá"
+        voc = (", %s" % nome) if nome else ""
+        return (
+            "%s%s! Tudo bem? Prazer, sou a Renata, assistente virtual da "
+            "equipe do Di Fernandez! Será um prazer atender vocês. Como "
+            "posso ajudar com o seu evento?" % (saud, voc))
     if nome:
         return (
             "Oii, %s! Tudo bem? 😊 Prazer, sou a Renata, assistente virtual "
@@ -214,6 +236,13 @@ MSG_LOCAL_REFORM = (
     "local ou o endereço 😊"
 )
 MSG_HORARIO_REFORM = "Só pra eu anotar: a que horas começa o show?"
+# RENATA V2.2.2 — esclarecimento de tempo ambíguo ("2h" sem contexto):
+# pergunta ao cliente se é o horário ou a duração. %s = o valor dito
+# ("2h"). Só é usado quando nenhuma outra pista resolve a ambiguidade.
+MSG_TEMPO_ESCLARECER = (
+    "Só pra eu confirmar: quando você diz '%s', é o horário que o show "
+    "começa ou a duração do show? Pode me dizer 'horário' ou 'duração'?"
+)
 MSG_DURACAO_REFORM = (
     "Só pra confirmar: quanto tempo de show vocês estão pensando? As opções "
     "são 1 hora, 1 hora e 30 minutos, 2 horas, 2 horas e 30 minutos ou 3 horas."
@@ -310,8 +339,70 @@ def msg_midia(tipo_midia):
 # pergunta de preço, o fluxo normal usa MSG_CONFIDENCIAL e encaminha
 # ao Alex (msg_preco_repetido).
 def _vocativo(est):
+    # RENATA V2.2.2 — tom formal não usa "meu amigo" (íntimo demais para
+    # um cliente corporativo); sem nome, o vocativo é omitido.
+    if (est or {}).get("perfil_tom") == "formal":
+        nome = (est or {}).get("nome")
+        return ", %s" % nome if nome else ""
     nome = (est or {}).get("nome")
     return ", %s" % nome if nome else ", meu amigo"
+
+
+# RENATA V2.2.2 — adaptação do tom ao perfil do cliente (marketing,
+# parecer 11/12/2026 ~16:28). Humanização é demonstrar que a Renata está
+# prestando atenção no que o cliente diz — não é só emoji, alongamento
+# ou "meu amigo" para todo mundo. Perfis: "formal" (cliente corporativo
+# ou cerimonioso), "informal" (linguagem solta, gírias, emoji),
+# "objetivo" (manda todos os dados de uma vez, quer agilidade) ou None
+# (sem sinal claro — mantém o texto padrão, sem inventar tom).
+def _detectar_perfil(texto, info):
+    """Detecta o perfil de tom do cliente. Ordem: marcadores formais →
+    informação rica (>= 3 campos de uma vez) → marcadores informais."""
+    t = (texto or "").lower()
+    # "Bom dia"/"boa tarde"/"boa noite" SOZINHOS não indicam perfil
+    # corporativo — são saudações comuns no Brasil, usadas também por
+    # clientes casuais ("bom dia" → recepção padrão, V2-44). O perfil
+    # formal vem da linguagem do pedido ("gostaria", "solicitar"...); o
+    # exemplo do marketing ("Boa tarde. Gostaria de solicitar uma proposta
+    # comercial...") continua formal por esses marcadores — e a saudação
+    # é espelhada em msg_recepcao via _saudacao_cliente.
+    if re.search(r"\bgostaria\b|\bsolicitar\b|\bpor gentileza\b|"
+                 r"\bpoderia\b|\bseria possível\b|\bprezados?\b|"
+                 r"\batenciosamente\b", t):
+        return "formal"
+    if _contar_info_rica(info) >= 3:
+        return "objetivo"
+    if re.search(r"\bo+ii+\b|\be+ai\b|\bfala\b|\bblz\b|\bvlw\b|\bkkk+\b|"
+                 r"\btá\b|\bvc\b|😊|😄|😍|🙌|👋", t):
+        return "informal"
+    return None
+
+
+def _variante(pool, opcoes, est):
+    """Rotação determinística de variantes de uma mensagem (V2.2.2): cada
+    pool tem um contador em est["variantes"]; o 1º uso é SEMPRE a variante
+    [0] (o texto original — os testes que verificam strings exatas
+    continuam passando). Varia naturalmente as respostas para a
+    humanização não virar frase repetitiva."""
+    variantes = est.setdefault("variantes", {})
+    idx = variantes.get(pool, 0)
+    variantes[pool] = idx + 1
+    return opcoes[idx % len(opcoes)]
+
+
+def _prefixo_preco(est):
+    """Reconhecimento da pergunta de preço conforme o perfil do cliente
+    (V2.2.2 — NÃO ignorar a pergunta sobre preço: reconhecer a solicitação
+    mesmo sem apresentar valores). Retorna "" sem perfil definido."""
+    perfil = (est or {}).get("perfil_tom")
+    if perfil == "informal":
+        return "Claro! Vou te ajudar com o orçamento. "
+    if perfil == "formal":
+        return "Claro! Será um prazer ajudar com a proposta. "
+    if perfil == "objetivo":
+        return ("Perfeito! Vou reunir as informações pro nosso produtor "
+                "preparar sua proposta. ")
+    return ""
 
 
 def _msg_desvio_preco(est):
@@ -319,23 +410,27 @@ def _msg_desvio_preco(est):
     (mensagem, campo) — o campo é a pergunta que o desvio faz (para o
     anti-loop contar o desvio como 1ª pergunta daquele campo). Retorna
     (None, None) quando não há campo para desviar (qualificação já
-    completa)."""
+    completa). RENATA V2.2.2 — o desvio começa reconhecendo a pergunta de
+    preço no tom do cliente (_prefixo_preco) e mantém o "Me conta uma
+    coisinha..." como pergunta de qualificação."""
     est = est or {}
     voc = _vocativo(est)
+    prefixo = _prefixo_preco(est)
     tipo = est.get("tipo_evento")
     if not est.get("data") and not est.get("data_indefinida"):
         rotulo = {"aniversario": "do aniversário",
                   "casamento": "do casamento"}.get(tipo, "do evento")
-        return ("Me conta uma coisinha%s, qual seria a data %s?"
+        return (prefixo + "Me conta uma coisinha%s, qual seria a data %s?"
                 % (voc, rotulo)), "data"
     if not tipo:
-        return ("Me conta uma coisinha%s, qual vai ser a ocasião do evento?"
-                % voc), "tipo_evento"
+        return (prefixo + "Me conta uma coisinha%s, qual vai ser a ocasião "
+                "do evento?" % voc), "tipo_evento"
     if est.get("som_no_local") is None:
-        return ("Me conta uma coisinha%s, o local já tem estrutura de som?"
-                % voc), "som_no_local"
+        return (prefixo + "Me conta uma coisinha%s, o local já tem estrutura "
+                "de som?" % voc), "som_no_local"
     if not est.get("local") and not est.get("cidade"):
-        return ("Me conta uma coisinha%s, onde vai ser o evento?" % voc), "local"
+        return (prefixo + "Me conta uma coisinha%s, onde vai ser o evento?"
+                % voc), "local"
     return None, None
 
 
@@ -343,21 +438,35 @@ def _msg_desvio_preco(est):
 # 11/12/2026: "Ahh, certo! 100 pessoas então 😊"). Recebe a lista
 # `mudancas` ("<rótulo> de <antigo> para <novo>") e confirma só a
 # primeira mudança, com o formato do campo.
-def _msg_correcao(mudancas):
+# RENATA V2.2.2 — o prefixo varia naturalmente ("Ahh, certo!" na 1ª vez;
+# "Beleza!"/"Entendi!" depois), para a confirmação não virar frase
+# repetitiva. O pool é POR CAMPO: a 1ª correção de cada campo é sempre
+# "Ahh, certo!" (o texto original); só a repetição do MESMO campo varia.
+# Sem `est`, o prefixo é sempre "Ahh, certo! ".
+def _msg_correcao(mudancas, est=None):
     if not mudancas:
         return None
     primeira = mudancas[0]
+    rotulo_encontrado = None
+    novo = None
     for rotulo in ("data", "público", "ambiente", "som no local",
                    "formação", "tipo de evento"):
-        prefixo = rotulo + " de "
-        if primeira.startswith(prefixo) and " para " in primeira:
+        inicio = rotulo + " de "
+        if primeira.startswith(inicio) and " para " in primeira:
+            rotulo_encontrado = rotulo
             novo = primeira.split(" para ", 1)[1]
-            if rotulo == "público":
-                return "Ahh, certo! %s pessoas então 😊" % novo
-            if rotulo == "data":
-                return "Ahh, certo! Dia %s então 😊" % novo
-            return "Ahh, certo! Anotado 😊"
-    return "Ahh, certo! Anotado 😊"
+            break
+    if est is not None:
+        pool = "correcao_" + (rotulo_encontrado or "geral")
+        prefixo = _variante(pool,
+                            ["Ahh, certo! ", "Beleza! ", "Entendi! "], est)
+    else:
+        prefixo = "Ahh, certo! "
+    if rotulo_encontrado == "público":
+        return "%s%s pessoas então 😊" % (prefixo, novo)
+    if rotulo_encontrado == "data":
+        return "%sDia %s então 😊" % (prefixo, novo)
+    return "%sAnotado 😊" % prefixo
 
 
 # Campos do evento que contam para o reconhecimento "Showw!" (V2.2):
@@ -695,7 +804,270 @@ def _limpar_local(cand):
     return " ".join(palavras) or None
 
 
-def extrair(texto, referencia=None):
+# RENATA V2.2.2 — interpretação CONTEXTUAL de horário e duração
+# (marketing, parecer 11/12/2026 ~16:28). A regra isolada da V2.2.1
+# (N>=4 = horário, N<4 = duração) foi REJEITADA: ela falha, ex.: show às
+# 2h da madrugada no Réveillon seria lido como duração. A interpretação
+# segue esta ordem: (a) intenção explícita na mensagem; (b) contexto da
+# ÚLTIMA PERGUNTA feita pela Renata (campo `pergunta`); (c) informações
+# anteriores da conversa (resolvido pelo chamador, via `tempo_ambiguo`);
+# (d) regras gerais de extração; (e) esclarecimento ao cliente, SOMENTE
+# se ainda houver ambiguidade (tempo_ambiguo).
+# NUNCA criar mais exceções isoladas por formato de escrita — o contexto
+# da pergunta decide.
+def _fmt_duracao_horas(val):
+    """Formata duração em horas (float) no formato de _duracao_horas():
+    "2 hora(s)", "1 e meia hora(s)"."""
+    if val == int(val):
+        return "%d hora(s)" % int(val)
+    return "%d e meia hora(s)" % int(val)
+
+
+def _extrair_tempo(t, pergunta=None):
+    """Extrai horário e/ou duração do texto normalizado `t`.
+    `pergunta`: campo da última pergunta feita pela Renata ("horario" ou
+    "duracao"; outros valores são ignorados aqui).
+    Retorna dict com 0+ chaves: horario, horario_aproximado, duracao,
+    duracao_acima, tempo_ambiguo ({"valor": N, "unidade": "h"})."""
+    out = {}
+    consumidos = []
+
+    def _horario_ambguo(h):
+        # AM/PM ambíguo no horário "pelado": 0–3h é madrugada (exato);
+        # 12–23h é exato; 4–11h pode ser manhã ou noite — APROXIMADO.
+        return 4 <= h <= 11
+
+    def _duracao_de_valor(val):
+        if 1 <= val <= 3:
+            return "duracao", _fmt_duracao_horas(val)
+        if 3 < val <= 12:
+            return "duracao_acima", "%s horas" % (
+                str(val).replace(".0", ""))
+        return None, None
+
+    def _minutos_para_duracao(n, minutos):
+        if 1 <= n <= 3:
+            if minutos == 30:
+                return "duracao", _fmt_duracao_horas(n + 0.5)
+            return "duracao", "%d hora(s) e %d minutos" % (n, minutos)
+        if 3 < n <= 12:
+            return "duracao_acima", "%s horas" % (
+                str(float(n) + minutos / 60.0).replace(".0", ""))
+        return "ambiguo", None
+
+    def _token_livre(m):
+        for ini, fim in consumidos:
+            if m.start() < fim and ini < m.end():
+                return False
+        return True
+
+    # Marcadores de intenção explícita (a) — valem para o texto inteiro.
+    tem_marcador_horario = bool(re.search(
+        r"horário|horario|começa|comeca|início|inicio|que horas", t))
+    tem_marcador_duracao = bool(re.search(
+        r"duraç|de show|show de|\bpor\s+\d", t))
+
+    # -- 1. intervalo "das Xh às Yh" / "Xh às Yh" / "Xh-Yh": início + duração.
+    m = re.search(
+        r"\b(?:das\s+)?(\d{1,2})\s*h?\s+às\s+(\d{1,2})\s*h?\b", t)
+    if not m:
+        m = re.search(r"\b(\d{1,2})\s*h\s*[-–]\s*(\d{1,2})\s*h\b", t)
+    if m:
+        h1, h2 = int(m.group(1)), int(m.group(2))
+        if 0 <= h1 <= 23 and 0 <= h2 <= 23:
+            out["horario"] = "%02d:00" % h1
+            delta = (h2 - h1) % 24
+            if 1 <= delta <= 3:
+                out["duracao"] = _fmt_duracao_horas(delta)
+            elif 4 <= delta <= 12:
+                out["duracao_acima"] = "%d horas" % delta
+            return out
+
+    # -- 2. horário explícito: "HH:MM", "às Xh", "às X horas".
+    m = re.search(r"(\d{1,2}):(\d{2})", t)
+    if m:
+        out["horario"] = "%02d:%02d" % (int(m.group(1)), int(m.group(2)))
+        consumidos.append((m.start(), m.end()))
+    else:
+        m = re.search(r"\b(?:às|as)\s*(\d{1,2})\s*h(?:\s*(\d{2}))?", t)
+        if m:
+            out["horario"] = "%02d:%02d" % (
+                int(m.group(1)), int(m.group(2)) if m.group(2) else 0)
+            consumidos.append((m.start(), m.end()))
+        else:
+            # RENATA V2.1 — o \b acima impede que o "as" de "umas 8h"
+            # seja lido como horário ("umas 8h da noite" é tratado no
+            # bloco informal abaixo, com o período da noite).
+            m = re.search(r"às\s+(\d{1,2})\s+horas?\b", t)
+            if m:
+                out["horario"] = "%02d:00" % int(m.group(1))
+                consumidos.append((m.start(), m.end()))
+    # RENATA V2.1 — linguagem informal: "umas 8 da noite" / "umas 8h da
+    # noite" / "umas 3 da tarde" -> horário APROXIMADO (não é exato).
+    # "umas 2 horas" é DURAÇÃO, não horário — o (?!oras) impede a leitura.
+    # "umas 2h de show" é DURAÇÃO (marcador explícito) — não horário.
+    if "horario" not in out and not (
+            tem_marcador_duracao and not tem_marcador_horario):
+        m = re.search(
+            r"\bumas?\s+(\d{1,2})\s*h(?!oras\b)(?:\s*(\d{2}))?\s*"
+            r"(da noite|de noite|à noite|da tarde|da manhã|da manha)?", t)
+        if not m:
+            m = re.search(
+                r"\bumas?\s+(\d{1,2})\s+"
+                r"(da noite|de noite|à noite|da tarde|da manhã|da manha)\b", t)
+        if not m:
+            # RENATA V2.2.2 — "8 da noite" sem "umas" também é horário.
+            m = re.search(
+                r"\b(\d{1,2})\s+"
+                r"(da noite|de noite|à noite|da tarde|da manhã|da manha)\b", t)
+        if m:
+            h = int(m.group(1))
+            periodo = m.group(3) if m.lastindex and m.lastindex >= 3 else None
+            if periodo is None and m.lastindex and m.lastindex >= 2:
+                periodo = m.group(2)
+            if periodo and "tarde" in periodo and 1 <= h <= 11:
+                h += 12
+            elif periodo and "noite" in periodo:
+                if 6 <= h <= 11:
+                    h += 12
+                elif h == 12:
+                    h = 0
+            if 0 <= h <= 23:
+                out["horario"] = "%02d:00" % h
+                out["horario_aproximado"] = True
+                consumidos.append((m.start(), m.end()))
+
+    # -- 3. duração explícita: marcadores ("duração", "de show",
+    # "show de", "por Nh") e "N horas" por extenso.
+    if "duracao" not in out and "duracao_acima" not in out:
+        m = re.search(
+            r"(?:duraç\w*(?:\s+de)?|de show|show de|por)\s*"
+            r"(\d+(?:[,.]\d+)?)\s*(?:horas|hora|h)\b", t)
+        if m:
+            val = float(m.group(1).replace(",", "."))
+            chave, valor = _duracao_de_valor(val)
+            if chave:
+                out[chave] = valor
+                consumidos.append((m.start(), m.end()))
+    if "duracao" not in out and "duracao_acima" not in out:
+        for m in re.finditer(r"(\d+(?:[,.]\d+)?)\s*horas?\b", t):
+            # RENATA V2.2.2 — a guarda "às"/"as" agora é precisa: "umas 2
+            # horas" é DURAÇÃO (o "as" de "umas" não é a preposição "às").
+            antes = t[max(0, m.start() - 6):m.start()]
+            if re.search(r"\b(às|as)\s*$", antes):
+                continue
+            val = float(m.group(1).replace(",", "."))
+            chave, valor = _duracao_de_valor(val)
+            if chave:
+                out[chave] = valor
+                consumidos.append((m.start(), m.end()))
+                break
+
+    # -- 4. tokens "XhYY" / "Nh" ainda livres: decide pelo contexto.
+    def _resolver_token(n, minutos=None, meia=False):
+        """Decide o que um token livre significa. Retorna
+        (chave, valor, aproximado): chave em "horario", "duracao",
+        "duracao_acima" ou "ambiguo"."""
+        if minutos is not None:
+            # "XhYY": como horário é "X:YY"; como duração, XhYY minutos.
+            if pergunta == "horario" or (
+                    tem_marcador_horario and pergunta != "duracao"):
+                return "horario", "%02d:%02d" % (n, minutos), False
+            chave, valor = _minutos_para_duracao(n, minutos)
+            return chave, valor, False
+        if meia:
+            # "Xh e meia" é sempre duração (não faz sentido como horário).
+            if 1 <= n <= 3:
+                return "duracao", _fmt_duracao_horas(n + 0.5), False
+            if 3 < n <= 12:
+                return "duracao_acima", "%s horas" % (
+                    str(float(n) + 0.5).replace(".0", "")), False
+            return "ambiguo", None, False
+        # Bare "Nh": (a) marcadores explícitos; (b) pergunta; (d) regras.
+        if tem_marcador_horario and pergunta != "duracao":
+            return "horario", "%02d:00" % n, _horario_ambguo(n)
+        if tem_marcador_duracao and pergunta != "horario":
+            if 1 <= n <= 3:
+                return "duracao", _fmt_duracao_horas(n), False
+            if 3 < n <= 12:
+                return "duracao_acima", "%d horas" % n, False
+            return "ambiguo", None, False
+        if pergunta == "horario":
+            if 0 <= n <= 23:
+                return "horario", "%02d:00" % n, _horario_ambguo(n)
+            return "ambiguo", None, False
+        if pergunta == "duracao":
+            if 1 <= n <= 3:
+                return "duracao", _fmt_duracao_horas(n), False
+            if 3 < n <= 12:
+                return "duracao_acima", "%d horas" % n, False
+            if 13 <= n <= 23:
+                # Duração de 13h+ não existe: o cliente quis dizer o horário.
+                return "horario", "%02d:00" % n, False
+            return "ambiguo", None, False
+        # Sem pergunta: 13–23h só pode ser horário; 1–12h é ambíguo.
+        if 13 <= n <= 23:
+            return "horario", "%02d:00" % n, False
+        if 1 <= n <= 12:
+            return "ambiguo", None, False
+        return "ambiguo", None, False
+
+    tokens = []
+    for m in re.finditer(r"\b(\d{1,2})\s*h\s*(\d{2})\b", t):
+        if _token_livre(m):
+            tokens.append(("minutos", int(m.group(1)), int(m.group(2)), m))
+            consumidos.append((m.start(), m.end()))
+    for m in re.finditer(r"\b(\d{1,2})\s*h\b(?:\s*e\s*(?:meia|30))?", t):
+        if _token_livre(m):
+            meia = ("meia" in m.group(0)
+                    or m.group(0).rstrip().endswith("30"))
+            tokens.append(("hora", int(m.group(1)), meia, m))
+            consumidos.append((m.start(), m.end()))
+    tokens.sort(key=lambda tok: tok[3].start())
+    for tipo, n, extra, m in tokens:
+        if "horario" in out and "duracao" not in out \
+                and "duracao_acima" not in out:
+            # Complementar: horário já conhecido → o token é a duração.
+            if tipo == "minutos":
+                chave, valor = _minutos_para_duracao(n, extra)
+                aprox = False
+            elif extra:
+                chave, valor, aprox = _resolver_token(n, meia=True)
+            elif 1 <= n <= 3:
+                chave, valor, aprox = "duracao", _fmt_duracao_horas(n), False
+            elif 3 < n <= 12:
+                chave, valor, aprox = "duracao_acima", "%d horas" % n, False
+            else:
+                continue
+        elif ("duracao" in out or "duracao_acima" in out) \
+                and "horario" not in out:
+            # Complementar: duração já conhecida → o token é o horário.
+            if tipo == "minutos":
+                chave, valor, aprox = "horario", "%02d:%02d" % (n, extra), False
+            elif extra:
+                continue  # "Xh e meia" não é horário
+            else:
+                chave, valor, aprox = "horario", "%02d:00" % n, \
+                    _horario_ambguo(n)
+        elif tipo == "minutos":
+            chave, valor, aprox = _resolver_token(n, minutos=extra)
+        elif extra:
+            chave, valor, aprox = _resolver_token(n, meia=True)
+        else:
+            chave, valor, aprox = _resolver_token(n)
+        if chave == "ambiguo":
+            out["tempo_ambiguo"] = {"valor": n, "unidade": "h"}
+            break
+        if chave == "horario":
+            out["horario"] = valor
+            if aprox:
+                out["horario_aproximado"] = True
+        elif chave in ("duracao", "duracao_acima"):
+            out[chave] = valor
+    return out
+
+
+def extrair(texto, referencia=None, pergunta=None):
     """Extrai os campos que o cliente informou. Não inventa nada: só registra
     o que foi detectado no texto."""
     t = _normalizar(texto)
@@ -733,83 +1105,12 @@ def extrair(texto, referencia=None):
     if "ainda não sei" in t or "não sei a data" in t or "sem data" in t:
         out["data_indefinida"] = True
 
-    # --- horário (não confundir com duração: "2 horas de show" não é horário) ---
-    m = re.search(r"(\d{1,2}):(\d{2})", t)
-    if m:
-        out["horario"] = "%02d:%02d" % (int(m.group(1)), int(m.group(2)))
-    else:
-        m = re.search(r"\b(?:às|as)\s*(\d{1,2})\s*h(?:\s*(\d{2}))?", t)
-        if m:
-            out["horario"] = "%02d:%02d" % (
-                int(m.group(1)), int(m.group(2)) if m.group(2) else 0)
-        else:
-            # RENATA V2.1 — o \b acima impede que o "as" de "umas 8h"
-            # seja lido como horário ("umas 8h da noite" é tratado no
-            # bloco informal abaixo, com o período da noite).
-            m = re.search(r"às\s+(\d{1,2})\s+horas?\b", t)
-            if m:
-                out["horario"] = "%02d:00" % int(m.group(1))
-    # RENATA V2.1 — linguagem informal: "umas 8 da noite" / "umas 8h da
-    # noite" / "umas 3 da tarde" -> horário APROXIMADO (não é exato).
-    # "umas 2 horas" é DURAÇÃO, não horário — o (?!oras) impede a leitura.
-    if "horario" not in out:
-        m = re.search(
-            r"\bumas?\s+(\d{1,2})\s*h(?!oras\b)(?:\s*(\d{2}))?\s*"
-            r"(da noite|de noite|à noite|da tarde|da manhã|da manha)?", t)
-        if not m:
-            m = re.search(
-                r"\bumas?\s+(\d{1,2})\s+"
-                r"(da noite|de noite|à noite|da tarde|da manhã|da manha)\b", t)
-        if m:
-            h = int(m.group(1))
-            periodo = m.group(3) if m.lastindex and m.lastindex >= 3 else None
-            if periodo is None and m.lastindex and m.lastindex >= 2:
-                periodo = m.group(2)
-            if periodo and "tarde" in periodo and 1 <= h <= 11:
-                h += 12
-            elif periodo and "noite" in periodo:
-                if 6 <= h <= 11:
-                    h += 12
-                elif h == 12:
-                    h = 0
-            if 0 <= h <= 23:
-                out["horario"] = "%02d:00" % h
-                out["horario_aproximado"] = True
-
-    # RENATA V2.2.1 — horário "pelado": "20h" sozinho (resposta direta à
-    # pergunta do horário, sem "às" nem "umas"). Só vale N >= 4: "2h"/"3h"
-    # são duração, não hora — e a duração só aceita 1–3. Sem isso, "20h"
-    # não era reconhecido e a Renata repetia a pergunta do horário
-    # (validação ao vivo 11/12/2026: "20h" → "Só pra eu anotar: a que
-    # horas começa o show?").
-    if "horario" not in out:
-        m = re.search(r"\b(\d{1,2})\s*h\b", t)
-        if m and 4 <= int(m.group(1)) <= 23:
-            out["horario"] = "%02d:00" % int(m.group(1))
-
-    # --- duração (procurar todas as ocorrências: "20h" é horário, não duração) ---
-    for m in re.finditer(
-            r"(\d+(?:[,.]\d+)?)\s*(?:horas|hora|h)\b\s*(?:e\s*(?:meia|30|minutos?))?", t):
-        val = float(m.group(1).replace(",", "."))
-        if "meia" in m.group(0) or "30" in m.group(0):
-            val += 0.5
-        if 1 <= val <= 3:
-            out["duracao"] = "%s hora(s)" % (
-                str(val).replace(".0", "").replace(".5", " e meia"))
-            break
-    # RENATA V2 — duração acima de 3h: não confirmar; registrar pendência.
-    # Só vale "N horas" por extenso (não "20h", que é horário). Ignora
-    # valores precedidos de "às"/"as" ("às 20 horas" é horário).
-    if "duracao" not in out:
-        for m in re.finditer(r"(\d+(?:[,.]\d+)?)\s*horas?\b", t):
-            antes = t[max(0, m.start() - 4):m.start()]
-            if antes.strip().endswith(("às", "as")):
-                continue
-            val = float(m.group(1).replace(",", "."))
-            if val > 3 and val <= 12:
-                out["duracao_acima"] = "%s horas" % (
-                    str(val).replace(".0", ""))
-                break
+    # --- horário e duração (interpretação CONTEXTUAL, RENATA V2.2.2) ---
+    # A extração vive em _extrair_tempo(): (a) intenção explícita na
+    # mensagem; (b) contexto da última pergunta (`pergunta`); (c) info
+    # anterior (tempo_ambiguo, resolvido pelo chamador); (d) regras
+    # gerais; (e) esclarecimento (tempo_ambiguo).
+    out.update(_extrair_tempo(t, pergunta=pergunta))
 
     # --- tipo de evento ---
     # RENATA V2 — natureza ambígua: dois tipos possíveis ("aniversário ou
@@ -982,7 +1283,7 @@ def extrair(texto, referencia=None):
     # --- intenções especiais ---
     if re.search(r"desconto|abaixar o preço|preço menor|valor menor", t):
         out["pede_desconto"] = True
-    if re.search(r"atendimento humano|falar com (uma )?pessoa|falar com alguém|falar com alguem|quero falar com o alex|falar com o produtor", t):
+    if re.search(r"atendimento humano|falar com (uma )?pessoa|falar com alguém|falar com alguem|falar (direto )?com o alex|chama(r)? o alex|(me )?passa pro alex|falar com o produtor", t):
         out["pede_humano"] = True
     if re.search(r"desisti|não quero mais|nao quero mais|cancela|não vou contratar|nao vou contratar|deixa pra lá|deixa pra la", t):
         out["desiste"] = True
@@ -1025,6 +1326,14 @@ def extrair(texto, referencia=None):
     for campo, padrao in _INDEFINIDO_RE:
         if re.search(padrao, t):
             indefinidos.append(campo)
+    # RENATA V2.2.2 — "não sei" PELADO ("não sei", "não sei ainda"): sem o
+    # campo na mensagem, o contexto da ÚLTIMA PERGUNTA decide qual campo o
+    # cliente não sabe (prioridade (b) da interpretação contextual). Sem
+    # pergunta anterior, não há como saber — não inventa.
+    if not indefinidos and pergunta in CAMPOS_ESTADO \
+            and re.search(r"não sei|nao sei|não faço ideia|nao faco ideia|"
+                          r"não tenho ideia|nao tenho ideia", t):
+        indefinidos.append(pergunta)
     if indefinidos:
         out["indefinido"] = indefinidos
 
@@ -1497,6 +1806,10 @@ def _completar_estado(est):
         "referencia_historico": False,
         # RENATA V2.2 — humanização (desvio de preço + som primeiro).
         "desvio_preco_enviado": False, "som_perguntado_primeiro": False,
+        # RENATA V2.2.2 — última pergunta feita (campo: "horario",
+        # "duracao", "data", ...). Decide como "2h" é interpretado.
+        "ultima_pergunta": None, "tempo_ambiguo_vezes": 0,
+        "tempo_ambiguo_valor": None, "perfil_tom": None, "variantes": {},
     }
     for k, v in padroes.items():
         if k not in est:
@@ -1528,7 +1841,13 @@ def _tem_info_util(info, est=None):
     chaves = ("data", "data_indefinida", "tipo_evento", "pergunta_preco",
               "horario", "local", "cidade", "bairro", "endereco", "publico",
               "estilos", "integrantes", "som_no_local", "ambiente",
-              "duracao", "nome", "referencia_historico")
+              "duracao", "nome", "referencia_historico", "tempo_ambiguo",
+              # RENATA V2.2.2 — tipo ambíguo ("confraternização da nossa
+              # empresa") TAMBÉM é informação útil: o cliente já deu a
+              # ocasião parcial — a saudação vai junto com a próxima
+              # pergunta (a data) no mesmo turno, e a ocasião é
+              # esclarecida na etapa 8 (MSG_TIPO).
+              "tipo_ambiguo")
     if any(info.get(c) for c in chaves):
         return True
     if est:
@@ -1568,6 +1887,12 @@ def novo_estado(contato):
         # primeiro (1ª mensagem com tipo conhecido → pergunta sobre a
         # estrutura de som antes da data).
         "desvio_preco_enviado": False, "som_perguntado_primeiro": False,
+        # RENATA V2.2.2 — última pergunta feita pela Renata (campo) +
+        # contador de ambiguidades de tempo seguidas + valor ambíguo
+        # guardado (para resolver quando o cliente responder "horário"
+        # ou "duração") + perfil de tom + rotação de variantes.
+        "ultima_pergunta": None, "tempo_ambiguo_vezes": 0,
+        "tempo_ambiguo_valor": None, "perfil_tom": None, "variantes": {},
         # RENATA V2 — estados persistentes, memória por evento e intenção.
         "estado_atendimento": "AUTOMATICO", "bloqueado": False,
         "bloqueio_motivo": None, "oportunidades": [],
@@ -2088,7 +2413,10 @@ class Renata:
         quantas vezes a pergunta já foi feita sem avanço: 0 -> pergunta
         normal; 1 -> REFORMULAÇÃO (usa os dados já fornecidos, nunca repete
         o texto idêntico); >= 2 -> marca PENDENTE_HUMANO, NÃO pergunta de
-        novo e o fluxo avança. Retorna (deve_perguntar, mensagem)."""
+        novo e o fluxo avança. Retorna (deve_perguntar, mensagem).
+        RENATA V2.2.2 — registra o campo perguntado em `ultima_pergunta`:
+        é o contexto que decide como "2h" será interpretado na resposta."""
+        est["ultima_pergunta"] = campo
         cont = (est.get("perguntas_repetidas") or {}).get(campo, 0)
         if cont == 0:
             est.setdefault("perguntas_repetidas", {})[campo] = 1
@@ -2231,7 +2559,14 @@ class Renata:
         ultima_anterior = est.get("ultima_atividade")
         est["ultima_atividade"] = agora.isoformat()
 
-        info = extrair(texto, referencia=agora)
+        info = extrair(texto, referencia=agora,
+                       pergunta=est.get("ultima_pergunta"))
+
+        # RENATA V2.2.2 — perfil de tom: detectado uma só vez (quando ainda
+        # é None), a cada turno, a partir da mensagem e dos dados que ela
+        # traz. Uma vez detectado, o perfil é mantido no atendimento.
+        if est.get("perfil_tom") is None:
+            est["perfil_tom"] = _detectar_perfil(texto, info)
 
         # FRONTEIRA COM O ALEX (decisão do Adilson, 11/12/2026 ~02:12, com
         # correção do marketing 11/12/2026 ~02:13): depois que a Renata
@@ -2419,7 +2754,7 @@ class Renata:
                 # RENATA V2.2 — humanização: reconhecer a correção com
                 # naturalidade, confirmando o novo valor (exemplo do
                 # marketing: "Ahh, certo! 100 pessoas então 😊").
-                msg_correcao = _msg_correcao(mudancas)
+                msg_correcao = _msg_correcao(mudancas, est)
 
         # Atualiza os campos com o que foi informado (sem sobrescrever o que
         # já existe com vazio).
@@ -2448,6 +2783,10 @@ class Renata:
                 est.setdefault("perguntas_repetidas", {})[campo] = 0
                 if campo in ("cidade", "bairro"):
                     est["perguntas_repetidas"]["cidade_bairro"] = 0
+                # RENATA V2.2.2 — o campo perguntado foi respondido: a
+                # pergunta não vale mais para a próxima mensagem.
+                if est.get("ultima_pergunta") == campo:
+                    est["ultima_pergunta"] = None
         if info.get("data_indefinida"):
             est["data_indefinida"] = True
         if info.get("ja_conhece") is not None:
@@ -2469,6 +2808,9 @@ class Renata:
             if est.get(campo) in (None, [], ""):
                 _set_campo_estado(est, campo, "INDEFINIDO_PELO_CLIENTE")
                 est.setdefault("perguntas_repetidas", {})[campo] = 0
+                # RENATA V2.2.2 — "não sei" também responde à pergunta.
+                if est.get("ultima_pergunta") == campo:
+                    est["ultima_pergunta"] = None
                 if campo == "data":
                     est["data_indefinida"] = True
                 rotulo = ROTULOS_CAMPO.get(campo, campo)
@@ -2553,6 +2895,94 @@ class Renata:
         # Espelha o evento na oportunidade ativa (memória por evento).
         self._atualizar_oportunidade_ativa(est)
 
+        # RENATA V2.2.2 — tempo ambíguo ("2h" sem contexto: horário ou
+        # duração?). Ordem do marketing: (c) informações anteriores da
+        # conversa — se um dos dois campos já está preenchido, o valor é
+        # o outro campo; (e) se ainda ambíguo, pergunta ao cliente —
+        # SOMENTE aqui, nunca inventa. Na 2ª ambiguidade seguida,
+        # registra pendência para o Alex e segue sem preencher nenhum
+        # dos dois campos. A resposta ao esclarecimento ("horário" ou
+        # "duração") resolve o valor guardado em tempo_ambiguo_valor.
+        if est.get("tempo_ambiguo_valor") is not None \
+                and not info.get("tempo_ambiguo"):
+            n_amb = est["tempo_ambiguo_valor"]
+            tnorm = (texto or "").lower()
+            eh_horario = bool(re.search(r"horário|horario", tnorm))
+            eh_duracao = bool(re.search(r"duraç", tnorm))
+            if eh_horario and not eh_duracao and not est.get("horario"):
+                est["horario"] = "%02d:00" % n_amb
+                _set_campo_estado(est, "horario",
+                    "APROXIMADO" if 4 <= n_amb <= 11 else "CONFIRMADO")
+                est.setdefault("perguntas_repetidas", {})["horario"] = 0
+                est["tempo_ambiguo_valor"] = None
+                est["tempo_ambiguo_vezes"] = 0
+                est["ultima_pergunta"] = None
+            elif eh_duracao and not eh_horario \
+                    and not est.get("duracao"):
+                if 1 <= n_amb <= 3:
+                    est["duracao"] = _fmt_duracao_horas(n_amb)
+                    _set_campo_estado(est, "duracao", "CONFIRMADO")
+                else:
+                    est["pendencias"] = list(dict.fromkeys(
+                        (est.get("pendencias") or []) +
+                        ["duração acima de 3h (%d horas) — encaminhar "
+                         "exceção ao Alex" % n_amb]))
+                est.setdefault("perguntas_repetidas", {})["duracao"] = 0
+                est["tempo_ambiguo_valor"] = None
+                est["tempo_ambiguo_vezes"] = 0
+                est["ultima_pergunta"] = None
+            elif info.get("horario") or info.get("duracao") \
+                    or info.get("duracao_acima"):
+                # O cliente respondeu com um dado novo: descarta o ambíguo.
+                est["tempo_ambiguo_valor"] = None
+                est["tempo_ambiguo_vezes"] = 0
+        if info.get("tempo_ambiguo"):
+            n_amb = info["tempo_ambiguo"].get("valor")
+            resolvido = None
+            if est.get("horario") and not est.get("duracao"):
+                if 1 <= n_amb <= 3:
+                    est["duracao"] = _fmt_duracao_horas(n_amb)
+                    _set_campo_estado(est, "duracao", "CONFIRMADO")
+                    est.setdefault("perguntas_repetidas", {})["duracao"] = 0
+                    resolvido = "duracao"
+                elif 3 < n_amb <= 12:
+                    est["pendencias"] = list(dict.fromkeys(
+                        (est.get("pendencias") or []) +
+                        ["duração acima de 3h (%d horas) — encaminhar "
+                         "exceção ao Alex" % n_amb]))
+                    resolvido = "duracao_acima"
+            elif est.get("duracao") and not est.get("horario"):
+                est["horario"] = "%02d:00" % n_amb
+                _set_campo_estado(est, "horario",
+                    "APROXIMADO" if 4 <= n_amb <= 11 else "CONFIRMADO")
+                est.setdefault("perguntas_repetidas", {})["horario"] = 0
+                resolvido = "horario"
+            if resolvido is not None:
+                est["tempo_ambiguo_vezes"] = 0
+                est["ultima_pergunta"] = None
+            else:
+                vezes = (est.get("tempo_ambiguo_vezes") or 0) + 1
+                est["tempo_ambiguo_vezes"] = vezes
+                if vezes >= 2:
+                    # 2ª ambiguidade seguida: pendência para o Alex, segue
+                    # sem inventar nenhum dos dois campos.
+                    est["tempo_ambiguo_vezes"] = 0
+                    est["tempo_ambiguo_valor"] = None
+                    est["ultima_pergunta"] = None
+                    est["pendencias"] = list(dict.fromkeys(
+                        (est.get("pendencias") or []) +
+                        ["horário/duração ambíguo ('%dh') — confirmar com "
+                         "o cliente" % n_amb]))
+                else:
+                    est["tempo_ambiguo_valor"] = n_amb
+                    est["ultima_pergunta"] = "tempo_ambiguo"
+                    msg = MSG_TEMPO_ESCLARECER % ("%dh" % n_amb)
+                    if pergunta_preco:
+                        msg = _prefixo_preco(est) + msg
+                    self.salvar()
+                    return {"acao": "esclarecer_tempo", "mensagens": [msg],
+                            "estado": est}
+
         # RENATA V2.2 — desvio de preço (humanização, marketing 11/12/2026):
         # 1ª pergunta de preço: em vez do texto formal, a Renata desvia
         # com naturalidade para a próxima pergunta da qualificação (data,
@@ -2573,11 +3003,16 @@ class Renata:
                 if campo_desvio:
                     pr = est.setdefault("perguntas_repetidas", {})
                     pr[campo_desvio] = pr.get(campo_desvio, 0) + 1
+                    # RENATA V2.2.2 — o desvio pergunta por um campo: a
+                    # resposta do cliente é interpretada nesse contexto.
+                    est["ultima_pergunta"] = campo_desvio
                 msgs_desvio = []
                 etapa_era_1 = est["etapa"] == 1
                 if etapa_era_1:
                     est["status"] = "02"
-                    msgs_desvio.append(msg_recepcao(est.get("nome")))
+                    msgs_desvio.append(msg_recepcao(
+                        est.get("nome"), est.get("perfil_tom"),
+                        _saudacao_cliente(texto)))
                 if msg_correcao:
                     msgs_desvio.append(msg_correcao)
                 msgs_desvio.append(desvio)
@@ -2627,17 +3062,26 @@ class Renata:
             est["etapa"] = 2
             if not _tem_info_util(info):
                 self.salvar()
-                msgs_rec = [msg_recepcao(est.get("nome"))]
+                msgs_rec = [msg_recepcao(est.get("nome"),
+                                         est.get("perfil_tom"),
+                                         _saudacao_cliente(texto))]
                 if msg_preco_repetido:
                     msgs_rec.append(MSG_CONFIDENCIAL)
                 return {"acao": "recepcao", "mensagens": msgs_rec,
                         "estado": est}
-            msgs_iniciais = [msg_recepcao(est.get("nome"))]
+            msgs_iniciais = [msg_recepcao(est.get("nome"),
+                                          est.get("perfil_tom"),
+                                          _saudacao_cliente(texto))]
             # RENATA V2.2 — humanização: quando a 1ª mensagem já traz
             # vários dados de uma vez, a Renata reconhece ("Showw! Já
             # ajuda bastante. 😊") — exemplo do marketing, 11/12/2026.
+            # RENATA V2.2.2 — o reconhecimento varia ("Que ótimo!"/"Perfeito!")
+            # para não virar frase repetitiva; a 1ª vez é sempre "Showw!".
             if _contar_info_rica(info) >= 3:
-                msgs_iniciais.append("Showw! Já ajuda bastante. 😊")
+                msgs_iniciais.append(_variante(
+                    "showw", ["Showw! Já ajuda bastante. 😊",
+                              "Que ótimo! Já ajuda bastante. 😊",
+                              "Perfeito! Já ajuda bastante. 😊"], est))
             # RENATA V2.2 — som primeiro (estilo do Adilson): quando a 1ª
             # mensagem já diz o tipo do evento e o som ainda pode ser
             # perguntado, a primeira pergunta é sobre a estrutura de som,
@@ -2658,6 +3102,8 @@ class Renata:
                     and _campo_pendente(est, "som_no_local")
                     and not est.get("som_perguntado_primeiro")):
                 est["som_perguntado_primeiro"] = True
+                # RENATA V2.2.2 — a pergunta feita foi sobre o som.
+                est["ultima_pergunta"] = "som_no_local"
                 if msg_preco_repetido:
                     msgs_iniciais.append(MSG_CONFIDENCIAL)
                 msgs_iniciais.append(MSG_SOM)
