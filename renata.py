@@ -805,7 +805,17 @@ class Renata:
         # automação só atende mensagens recebidas APÓS a ativação. Mensagem
         # anterior à ativação é ignorada — o contato só entra no atendimento
         # se escrever de novo (mensagem nova, pós-ativação).
-        if self.ativacao_em and agora < self.ativacao_em:
+        # Tolerância de 15 min (11/12/2026): no plano gratuito do Render o
+        # serviço dorme após inatividade e reinicia quando chega uma
+        # mensagem; cada reinício cria uma nova marca d'água e a mensagem
+        # que acordou o serviço (enviada segundos antes do reinício) cairia
+        # como "pré-ativação" e seria descartada — o cliente não receberia
+        # resposta. A tolerância aceita mensagens de até 15 min antes da
+        # marca — o suficiente para o cold start (~50s) e reentregas da
+        # Meta — sem enfraquecer a proteção contra conversas antigas
+        # (minutos/horas/dias, não segundos).
+        if (self.ativacao_em
+                and agora < self.ativacao_em - timedelta(minutes=15)):
             return {"acao": "ignorar_pre_ativacao", "mensagens": [],
                     "estado": est}
 
