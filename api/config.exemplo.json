@@ -1,1 +1,19 @@
-{"access_token":"Token permanente do System User (WhatsApp) — só após o Embedded Signup","app_secret":"App Secret do app Meta (App Settings > Basic) — só após criar o app","audio_dir":"audio","business_number":"5581998188297","dry_run":true,"estado_dir":"estado","followup_intervalo_min":10,"graph_version":"v22.0","host":"127.0.0.1","log_dir":"logs","modo_teste":true,"phone_number_id":"ID do número (81) 99818-8297 no WhatsApp Manager — só após o Embedded Signup","port":8793,"teste_allowlist":["COLOQUE_AQUI_O_NUMERO_DE_TESTE (ex.: o WhatsApp pessoal do Adilson)"],"verify_token":"COLE_AQUI_O_VERIFY_TOKEN_GERADO (ex.: o valor de config.json)"}
+{
+  "verify_token": "COLE_AQUI_O_VERIFY_TOKEN_GERADO (ex.: o valor de config.json)",
+  "app_secret": "App Secret do app Meta (App Settings > Basic) — só após criar o app",
+  "access_token": "Token permanente do System User (WhatsApp) — só após o Embedded Signup",
+  "phone_number_id": "ID do número (81) 99818-8297 no WhatsApp Manager — só após o Embedded Signup",
+  "business_number": "5581998188297",
+  "graph_version": "v22.0",
+  "host": "127.0.0.1",
+  "port": 8793,
+  "dry_run": true,
+  "modo_teste": true,
+  "teste_allowlist": [
+    "5500000000000"
+  ],
+  "estado_dir": "estado",
+  "audio_dir": "audio",
+  "log_dir": "logs",
+  "followup_intervalo_min": 10
+}

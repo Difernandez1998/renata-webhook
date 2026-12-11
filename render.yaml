@@ -10,3 +10,21 @@ services:
       # As demais variáveis RENATA_* (VERIFY_TOKEN, APP_SECRET,
       # ACCESS_TOKEN, PHONE_NUMBER_ID, DRY_RUN, MODO_TESTE etc.)
       # são configuradas no painel do Render (Environment), NÃO aqui.
+      #
+      # PERSISTÊNCIA REAL (RENATA V2.2, 11/12/2026) — PENDENTE, POR ÚLTIMO:
+      # hoje o SQLite vive em api/estado/renata.db, no disco EFÊMERO do
+      # plano gratuito: a memória (inclusive HUMANO_ATIVO) é apagada a
+      # cada reinício, sono ou deploy, e a Renata pode voltar a interferir
+      # numa negociação do Alex. O código já está PRONTO para o disco
+      # (renata.py honra RENATA_DB_PATH; o webhook honra
+      # RENATA_ESTADO_DIR). O que falta — só quando o Adilson autorizar o
+      # plano pago (decisão dele: plano pago SÓ POR ÚLTIMO):
+      #   1. No painel do Render, mudar o serviço para Starter (US$ 7/mês)
+      #      e adicionar um Disk de 1 GB (US$ 0,25/mês) montado em /data.
+      #   2. Em Environment, definir RENATA_DB_PATH=/data/renata.db
+      #      (ou RENATA_ESTADO_DIR=/data/estado).
+      #   3. Confirmar em /health: "db_configurado": true e
+      #      "db_path": "/data/renata.db".
+      # NÃO adicionar um bloco `disk:` neste arquivo enquanto o serviço
+      # for gratuito: o Render exige instância paga para disco persistente
+      # e o deploy falharia.

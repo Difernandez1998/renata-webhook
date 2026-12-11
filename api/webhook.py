@@ -85,17 +85,18 @@ PADRAO = {
 
 # Mensagem de fallback para áudio (sem transcrição disponível nesta versão).
 # A transcrição (Whisper) é um passo futuro; ver transcrever_audio().
+# Texto APROVADO pelo marketing (11/12/2026) — o mesmo de
+# renata.py::MSG_AUDIO_TEXTO / msg_midia("audio").
 MSG_AUDIO_TEXTO = (
-    "Recebi seu áudio! 😊 Para eu conseguir te atender rapidinho por aqui, "
-    "você pode me mandar as informações por escrito? Assim eu já organizo "
-    "tudo para a nossa produção. 🙂"
+    "Recebi seu áudio! 😊 No momento ainda não consigo ouvir mensagens de "
+    "voz. Pode me contar por escrito?"
 )
 
 # Limite de caracteres por mensagem de texto no WhatsApp.
 LIMITE_TEXTO = 4096
 
 # Versão do webhook (exposta em /health, /metrics e /painel).
-VERSAO = "2.0.0-v2"
+VERSAO = "2.2.0-v2.2"
 
 # Páginas públicas exigidas pela Meta para publicar o app (Política de
 # Privacidade e Exclusão de Dados). Servidas pelo próprio webhook em
@@ -161,6 +162,13 @@ ENV_MAP = {
     # ignorada e o allowlist caía no padrão do código. O valor chega
     # como string separada por vírgula e é convertido em lista abaixo.
     "RENATA_TESTE_ALLOWLIST": "teste_allowlist",
+    # RENATA V2.2 (persistência real, 11/12/2026): o diretório de estado
+    # (SQLite renata.db, .ativacao, dedupe, .kill) pode ser apontado para
+    # o disco persistente — ex.: RENATA_ESTADO_DIR=/data/estado. Sem
+    # ela, o estado vive em api/estado (disco efêmero do plano gratuito)
+    # e é apagado a cada reinício/sono/deploy. O caminho do SQLite em si
+    # pode ser sobrescrito por RENATA_DB_PATH (lido por renata.py).
+    "RENATA_ESTADO_DIR": "estado_dir",
 }
 
 
@@ -535,6 +543,16 @@ class Nucleo:
             "alerta_token": ((self.alerta_token or {}).get("timestamp")
                              if self.alerta_token else None),
             "kill_switch": self.kill_switch_ativo(),
+            # RENATA V2.2 — persistência real: db_path é o caminho efetivo
+            # do SQLite; db_configurado é True quando o operador apontou
+            # o estado para fora do padrão (RENATA_DB_PATH ou
+            # RENATA_ESTADO_DIR — ex.: disco persistente /data). Sem
+            # disco persistente, o banco vive no disco efêmero e a memória
+            # se perde no reinício (ver RELATORIO-V2.2.md).
+            "db_path": getattr(self.renata, "db_path", None),
+            "db_configurado": bool(
+                os.environ.get("RENATA_DB_PATH")
+                or os.environ.get("RENATA_ESTADO_DIR")),
         }
 
     # -- lock por contato (Tarefa 1) ----------------------------------------
