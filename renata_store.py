@@ -93,7 +93,51 @@ CREATE INDEX IF NOT EXISTS idx_oportunidades_contato
     ON oportunidades (contato);
 CREATE INDEX IF NOT EXISTS idx_processadas_em
     ON mensagens_processadas (processada_em);
+-- RENATA V2.3.3 — pendências persistentes (fila): criada != enviada !=
+-- entregue != resolvida. Base para os avisos da V2.3.4.
+CREATE TABLE IF NOT EXISTS pendencias (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    contato TEXT NOT NULL,
+    oportunidade_codigo TEXT,
+    tipo TEXT NOT NULL,
+    descricao TEXT,
+    estado TEXT NOT NULL DEFAULT 'criada',
+    criada_em TEXT NOT NULL,
+    atualizada_em TEXT NOT NULL,
+    resolvida_em TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_pendencias_contato
+    ON pendencias (contato, estado);
+-- RENATA V2.3.3 — auditoria administrativa (comandos, ecos, controle).
+CREATE TABLE IF NOT EXISTS auditoria (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    em TEXT NOT NULL,
+    ator TEXT NOT NULL,
+    acao TEXT NOT NULL,
+    contato TEXT,
+    oportunidade_codigo TEXT,
+    detalhe TEXT
+);
+-- RENATA V2.3.3 — registro de ecos do app (smb_message_echoes), sem
+-- conteúdo da mensagem (só metadados) para comprovação ao vivo.
+CREATE TABLE IF NOT EXISTS ecos (
+    eco_id TEXT PRIMARY KEY,
+    contato TEXT,
+    tipo TEXT,
+    recebido_em TEXT NOT NULL
+);
+-- RENATA V2.3.3 — idempotência dos comandos administrativos.
+CREATE TABLE IF NOT EXISTS comandos_admin (
+    message_id TEXT PRIMARY KEY,
+    comando TEXT,
+    resultado TEXT,
+    processado_em TEXT NOT NULL
+);
 """
+
+ESTADOS_PENDENCIA = frozenset({"criada", "enviada", "entregue", "resolvida"})
+RESPONSAVEIS = frozenset({"renata", "alex"})
+SCHEMA_VERSAO = 3
 
 
 def _agora_iso():
@@ -131,8 +175,104 @@ class RenataStore:
         with self._lock:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA foreign_keys=ON")
+            # V2.3.3: backup ANTES de migrar um banco existente com dados.
+            precisa_migrar = self._precisa_migrar_v233()
+            if precisa_migrar:
+                try:
+                    self._backup_pre_migracao()
+                except Exception:
+                    pass  # backup é proteção extra; migração é aditiva
             self._conn.executescript(_SCHEMA)
+            self._migrar_v233()
             self._conn.commit()
+
+    # -- migração V2.3.3 -------------------------------------------------
+    def _colunas(self, tabela):
+        rows = self._conn.execute(
+            "PRAGMA table_info(%s)" % tabela).fetchall()
+        return {r["name"] for r in rows}
+
+    def _precisa_migrar_v233(self):
+        try:
+            tabelas = {r["name"] for r in self._conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            if "contatos" not in tabelas:
+                return False
+            n = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM contatos").fetchone()["n"]
+            if not n:
+                return False
+            if "oportunidades" in tabelas and \
+                    "codigo" not in self._colunas("oportunidades"):
+                return True
+            return "pendencias" not in tabelas
+        except sqlite3.DatabaseError:
+            return False
+
+    def _backup_pre_migracao(self):
+        destino_dir = os.path.join(os.path.dirname(self.db_path), "backups")
+        os.makedirs(destino_dir, exist_ok=True)
+        nome = "renata-pre-v233-%s.db" % datetime.now(
+            timezone.utc).strftime("%Y%m%d-%H%M%S")
+        self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        shutil.copyfile(self.db_path, os.path.join(destino_dir, nome))
+
+    def _migrar_v233(self):
+        """Migração aditiva e idempotente: oportunidades ganham codigo
+        (DF-###) e responsavel; NENHUM contato é desbloqueado —
+        responsavel='alex' para quem estava HUMANO_ATIVO ou
+        AGUARDANDO_PRODUTOR. Reversível: colunas/tabelas novas podem ser
+        ignoradas pela V2.3.2 (backup pré-migração em backups/)."""
+        cols = self._colunas("oportunidades")
+        if "codigo" not in cols:
+            self._conn.execute(
+                "ALTER TABLE oportunidades ADD COLUMN codigo TEXT")
+        if "responsavel" not in cols:
+            self._conn.execute(
+                "ALTER TABLE oportunidades ADD COLUMN responsavel"
+                " TEXT NOT NULL DEFAULT 'renata'")
+        self._conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_oportunidades_codigo"
+            " ON oportunidades (codigo) WHERE codigo IS NOT NULL")
+        # Backfill de códigos em ordem de criação.
+        sem_codigo = self._conn.execute(
+            "SELECT id FROM oportunidades WHERE codigo IS NULL"
+            " ORDER BY id").fetchall()
+        for row in sem_codigo:
+            self._conn.execute(
+                "UPDATE oportunidades SET codigo = ? WHERE id = ?",
+                (self._proximo_codigo_locked(), row["id"]))
+        # Responsável conforme o estado de atendimento do contato.
+        self._conn.execute(
+            "UPDATE oportunidades SET responsavel = 'alex'"
+            " WHERE contato IN (SELECT contato FROM contatos WHERE"
+            " estado_atendimento IN ('HUMANO_ATIVO',"
+            " 'AGUARDANDO_PRODUTOR'))")
+        self._conn.execute(
+            "INSERT OR REPLACE INTO metricas (chave, valor, atualizado_em)"
+            " VALUES ('schema_versao', ?, ?)",
+            (str(SCHEMA_VERSAO), _agora_iso()))
+
+    def _proximo_codigo_locked(self):
+        row = self._conn.execute(
+            "SELECT valor FROM metricas WHERE chave = 'seq_codigo_df'"
+        ).fetchone()
+        try:
+            seq = int(row["valor"]) if row else 100
+        except (TypeError, ValueError):
+            seq = 100
+        seq += 1
+        self._conn.execute(
+            "INSERT OR REPLACE INTO metricas (chave, valor, atualizado_em)"
+            " VALUES ('seq_codigo_df', ?, ?)", (str(seq), _agora_iso()))
+        return "DF-%d" % seq
+
+    def proximo_codigo(self):
+        """Próximo código de atendimento DF-### (persistente)."""
+        with self._lock:
+            codigo = self._proximo_codigo_locked()
+            self._conn.commit()
+            return codigo
 
     def _quarentenar_corrompido(self):
         """Move o banco corrompido (e -wal/-shm) para quarentena."""
@@ -258,59 +398,211 @@ class RenataStore:
         return [row["contato"] for row in rows]
 
     # -- oportunidades -------------------------------------------------
-    def save_oportunidade(self, contato, dados_dict, oportunidade_id=None, status="aberta"):
+    def save_oportunidade(self, contato, dados_dict, oportunidade_id=None,
+                          status="aberta", codigo=None, responsavel=None):
         """Insere ou atualiza uma oportunidade e retorna o id.
 
-        Sem ``oportunidade_id`` cria uma nova; com ele, atualiza a
-        existente (ou cria com esse id, se nao existir).
+        Sem ``oportunidade_id`` cria uma nova (com codigo DF-### gerado
+        se não informado); com ele, atualiza a existente (ou cria com
+        esse id, se nao existir). codigo/responsavel só são gravados
+        quando informados (atualização) ou na criação.
         """
+        if responsavel is not None and responsavel not in RESPONSAVEIS:
+            raise ValueError("responsavel invalido: %r" % (responsavel,))
         agora = _agora_iso()
         dados_json = json.dumps(dados_dict, ensure_ascii=False)
         with self._lock:
             if oportunidade_id is not None:
+                sets = "dados_json = ?, status = ?, atualizada_em = ?"
+                params = [dados_json, status, agora]
+                if codigo is not None:
+                    sets += ", codigo = ?"
+                    params.append(codigo)
+                if responsavel is not None:
+                    sets += ", responsavel = ?"
+                    params.append(responsavel)
+                params.append(oportunidade_id)
                 cur = self._conn.execute(
-                    "UPDATE oportunidades SET dados_json = ?, status = ?,"
-                    " atualizada_em = ? WHERE id = ?",
-                    (dados_json, status, agora, oportunidade_id),
-                )
+                    "UPDATE oportunidades SET %s WHERE id = ?" % sets, params)
                 if cur.rowcount == 0:
                     self._conn.execute(
                         "INSERT INTO oportunidades"
-                        " (id, contato, dados_json, status, criada_em, atualizada_em)"
-                        " VALUES (?, ?, ?, ?, ?, ?)",
-                        (oportunidade_id, contato, dados_json, status, agora, agora),
+                        " (id, contato, dados_json, status, criada_em,"
+                        " atualizada_em, codigo, responsavel)"
+                        " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        (oportunidade_id, contato, dados_json, status,
+                         agora, agora,
+                         codigo or self._proximo_codigo_locked(),
+                         responsavel or "renata"),
                     )
                 self._conn.commit()
                 return oportunidade_id
             cur = self._conn.execute(
                 "INSERT INTO oportunidades"
-                " (contato, dados_json, status, criada_em, atualizada_em)"
-                " VALUES (?, ?, ?, ?, ?)",
-                (contato, dados_json, status, agora, agora),
+                " (contato, dados_json, status, criada_em, atualizada_em,"
+                " codigo, responsavel)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (contato, dados_json, status, agora, agora,
+                 codigo or self._proximo_codigo_locked(),
+                 responsavel or "renata"),
             )
             self._conn.commit()
             return cur.lastrowid
 
+    @staticmethod
+    def _opp_dict(row):
+        return {
+            "id": row["id"],
+            "contato": row["contato"],
+            "dados": json.loads(row["dados_json"]),
+            "status": row["status"],
+            "criada_em": row["criada_em"],
+            "atualizada_em": row["atualizada_em"],
+            "codigo": row["codigo"],
+            "responsavel": row["responsavel"],
+        }
+
     def list_oportunidades(self, contato):
         """Lista as oportunidades de um contato (dicts com id, contato,
-        dados decodificados, status, criada_em, atualizada_em)."""
+        dados decodificados, status, criada_em, atualizada_em, codigo,
+        responsavel)."""
         with self._lock:
             rows = self._conn.execute(
-                "SELECT id, contato, dados_json, status, criada_em, atualizada_em"
-                " FROM oportunidades WHERE contato = ? ORDER BY id",
+                "SELECT * FROM oportunidades WHERE contato = ? ORDER BY id",
                 (contato,),
             ).fetchall()
-        return [
-            {
-                "id": row["id"],
-                "contato": row["contato"],
-                "dados": json.loads(row["dados_json"]),
-                "status": row["status"],
-                "criada_em": row["criada_em"],
-                "atualizada_em": row["atualizada_em"],
-            }
-            for row in rows
-        ]
+        return [self._opp_dict(r) for r in rows]
+
+    def get_oportunidade_por_codigo(self, codigo):
+        """Oportunidade pelo código DF-### (dict) ou None."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM oportunidades WHERE codigo = ?",
+                (str(codigo or "").upper(),)).fetchone()
+        return self._opp_dict(row) if row else None
+
+    def list_oportunidades_abertas(self):
+        """Oportunidades não encerradas (para /pendentes)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM oportunidades WHERE status != 'encerrada'"
+                " ORDER BY id").fetchall()
+        return [self._opp_dict(r) for r in rows]
+
+    def atualizar_oportunidade(self, codigo, status=None, responsavel=None):
+        """Atualiza status/responsavel da oportunidade do código.
+        Retorna True se existia."""
+        if responsavel is not None and responsavel not in RESPONSAVEIS:
+            raise ValueError("responsavel invalido: %r" % (responsavel,))
+        sets, params = ["atualizada_em = ?"], [_agora_iso()]
+        if status is not None:
+            sets.append("status = ?")
+            params.append(status)
+        if responsavel is not None:
+            sets.append("responsavel = ?")
+            params.append(responsavel)
+        params.append(str(codigo or "").upper())
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE oportunidades SET %s WHERE codigo = ?"
+                % ", ".join(sets), params)
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    # -- pendências (V2.3.3) -------------------------------------------
+    def criar_pendencia(self, contato, tipo, descricao=None,
+                        oportunidade_codigo=None):
+        agora = _agora_iso()
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO pendencias (contato, oportunidade_codigo,"
+                " tipo, descricao, estado, criada_em, atualizada_em)"
+                " VALUES (?, ?, ?, ?, 'criada', ?, ?)",
+                (contato, oportunidade_codigo, tipo, descricao,
+                 agora, agora))
+            self._conn.commit()
+            return cur.lastrowid
+
+    def atualizar_estado_pendencia(self, pendencia_id, estado):
+        if estado not in ESTADOS_PENDENCIA:
+            raise ValueError("estado de pendencia invalido: %r" % (estado,))
+        agora = _agora_iso()
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE pendencias SET estado = ?, atualizada_em = ?,"
+                " resolvida_em = ? WHERE id = ?",
+                (estado, agora,
+                 agora if estado == "resolvida" else None, pendencia_id))
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def list_pendencias(self, contato=None, apenas_abertas=True):
+        sql = "SELECT * FROM pendencias"
+        cond, params = [], []
+        if contato:
+            cond.append("contato = ?")
+            params.append(contato)
+        if apenas_abertas:
+            cond.append("estado != 'resolvida'")
+        if cond:
+            sql += " WHERE " + " AND ".join(cond)
+        sql += " ORDER BY id"
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]
+
+    # -- auditoria / ecos / comandos (V2.3.3) ---------------------------
+    def registrar_auditoria(self, ator, acao, contato=None,
+                            oportunidade_codigo=None, detalhe=None):
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO auditoria (em, ator, acao, contato,"
+                " oportunidade_codigo, detalhe) VALUES (?, ?, ?, ?, ?, ?)",
+                (_agora_iso(), ator, acao, contato, oportunidade_codigo,
+                 detalhe))
+            self._conn.commit()
+
+    def list_auditoria(self, limite=100):
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM auditoria ORDER BY id DESC LIMIT ?",
+                (int(limite),)).fetchall()
+        return [dict(r) for r in rows]
+
+    def registrar_eco(self, eco_id, contato=None, tipo=None):
+        """Registra um eco do app (idempotente por eco_id).
+        Retorna True se é novo, False se já registrado."""
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT OR IGNORE INTO ecos (eco_id, contato, tipo,"
+                " recebido_em) VALUES (?, ?, ?, ?)",
+                (str(eco_id), contato, tipo, _agora_iso()))
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def list_ecos(self, limite=50):
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM ecos ORDER BY recebido_em DESC LIMIT ?",
+                (int(limite),)).fetchall()
+        return [dict(r) for r in rows]
+
+    def comando_ja_processado(self, message_id):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM comandos_admin WHERE message_id = ?",
+                (str(message_id),)).fetchone()
+        return row is not None
+
+    def marcar_comando_processado(self, message_id, comando=None,
+                                  resultado=None):
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT OR IGNORE INTO comandos_admin (message_id,"
+                " comando, resultado, processado_em) VALUES (?, ?, ?, ?)",
+                (str(message_id), comando, resultado, _agora_iso()))
+            self._conn.commit()
+            return cur.rowcount > 0
 
     # -- deduplicacao --------------------------------------------------
     def is_processed(self, message_id):

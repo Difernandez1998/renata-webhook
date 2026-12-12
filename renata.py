@@ -4139,6 +4139,7 @@ class Renata:
                 est = self.store.load_contact(contato)
                 if est:
                     self.contatos[contato] = _completar_estado(est)
+            self._sincronizar_oportunidades_v233()
             # Marca d'água: SQLite primeiro; parâmetro depois; arquivo
             # .ativacao como fallback (compat com o webhook).
             iso = self.store.get_ativacao()
@@ -4264,6 +4265,98 @@ class Renata:
             self.contatos[contato] = novo_estado(contato)
         return _completar_estado(self.contatos[contato])
 
+    # -- V2.3.3: contato × oportunidades × pendências --------------------
+    def _sincronizar_oportunidades_v233(self):
+        """Migração V2.3.3 (idempotente): espelha codigo/responsavel do
+        store nas oportunidades em memória e garante que contato
+        encaminhado/humano tenha uma oportunidade identificável
+        (DF-###) com responsavel='alex'. NUNCA desbloqueia ninguém:
+        humano_ativo/encaminhado_alex não são tocados."""
+        if self.store is None:
+            return
+        for contato, est in list(self.contatos.items()):
+            try:
+                do_store = {o["id"]: o for o in
+                            self.store.list_oportunidades(contato)}
+            except Exception:
+                continue
+            for opp in est.get("oportunidades") or []:
+                reg = do_store.get(opp.get("id"))
+                if reg:
+                    opp["codigo"] = reg.get("codigo")
+                    opp["responsavel"] = reg.get("responsavel") or "renata"
+            bloqueado = bool(est.get("humano_ativo")
+                             or est.get("encaminhado_alex"))
+            if bloqueado and not (est.get("oportunidades")):
+                opp = self._criar_oportunidade(est, self._campos_evento(est))
+                opp["responsavel"] = "alex"
+                opp["status"] = ("humano_ativo" if est.get("humano_ativo")
+                                 else "aguardando_produtor")
+                try:
+                    self.store.save_oportunidade(
+                        contato, self._campos_evento(est),
+                        oportunidade_id=opp["id"], status=opp["status"],
+                        codigo=opp.get("codigo"), responsavel="alex")
+                except Exception:
+                    pass
+            elif bloqueado:
+                ativa = self._oportunidade_ativa(est)
+                if ativa is not None and ativa.get("responsavel") != "alex":
+                    ativa["responsavel"] = "alex"
+                    try:
+                        self.store.atualizar_oportunidade(
+                            ativa.get("codigo"), responsavel="alex")
+                    except Exception:
+                        pass
+        self.salvar()
+
+    def _proximo_codigo_memoria(self):
+        maior = 100
+        for est in self.contatos.values():
+            for opp in est.get("oportunidades") or []:
+                m = re.fullmatch(r"DF-(\d+)", str(opp.get("codigo") or ""))
+                if m:
+                    maior = max(maior, int(m.group(1)))
+        return "DF-%d" % (maior + 1)
+
+    def controle_humano_ativo(self, contato):
+        """True se o humano está no controle deste contato (checagem
+        imediatamente antes de qualquer envio — janela do eco)."""
+        est = self.contatos.get(contato)
+        if est is not None and est.get("humano_ativo"):
+            return True
+        if self.store is not None:
+            try:
+                return self.store.get_estado_atendimento(
+                    contato) == "HUMANO_ATIVO"
+            except Exception:
+                return False
+        return False
+
+    def criar_pendencia(self, contato, tipo, descricao=None):
+        """Cria pendência persistente (fila V2.3.3) vinculada ao contato
+        e à oportunidade ativa. Retorna o id ou None (sem store)."""
+        est = self._estado(contato)
+        ativa = self._oportunidade_ativa(est)
+        codigo = ativa.get("codigo") if ativa else None
+        if self.store is None:
+            return None
+        try:
+            return self.store.criar_pendencia(
+                contato, tipo, descricao, oportunidade_codigo=codigo)
+        except Exception:
+            return None
+
+    def _auditar(self, ator, acao, contato=None, codigo=None,
+                 detalhe=None):
+        if self.store is not None:
+            try:
+                self.store.registrar_auditoria(
+                    ator, acao, contato=contato,
+                    oportunidade_codigo=codigo, detalhe=detalhe)
+            except Exception:
+                pass
+
     # -- memória por evento (RENATA V2) ------------------------------------
     def _oportunidade_ativa(self, est):
         for o in est.get("oportunidades") or []:
@@ -4279,14 +4372,20 @@ class Renata:
         return dados
 
     def _criar_oportunidade(self, est, dados):
-        """Cria uma oportunidade (SQLite + lista em memória) e a torna ativa."""
+        """Cria uma oportunidade (SQLite + lista em memória) e a torna ativa.
+        V2.3.3: toda oportunidade nasce com codigo DF-### e responsavel."""
+        responsavel = "alex" if est.get("humano_ativo") else "renata"
         if self.store is not None:
+            codigo = self.store.proximo_codigo()
             nid = self.store.save_oportunidade(
-                est["contato"], dados, status="aberta")
+                est["contato"], dados, status="aberta", codigo=codigo,
+                responsavel=responsavel)
         else:
             nid = max([o.get("id", 0) for o in est.get("oportunidades") or []],
                       default=0) + 1
-        opp = {"id": nid, "status": "aberta"}
+            codigo = self._proximo_codigo_memoria()
+        opp = {"id": nid, "status": "aberta", "codigo": codigo,
+               "responsavel": responsavel}
         opp.update(dados)
         est.setdefault("oportunidades", []).append(opp)
         est["oportunidade_ativa"] = nid
@@ -4344,6 +4443,10 @@ class Renata:
             Adilson definir o prazo.
         `ultima_anterior` é a última atividade ANTES desta mensagem (em
         processar() ela já foi sobrescrita pela mensagem atual)."""
+        if est.get("sessao_encerrada"):
+            # V2.3.3 (Astra): sessão encerrada por comando não reabre
+            # sozinha — nem para "novo evento" (isso é V2.3.6).
+            return False
         if not (est.get("encaminhado_alex") or est.get("humano_ativo")
                 or est.get("status") == "08"):
             return False
@@ -7299,15 +7402,220 @@ class Renata:
             self.salvar()
         return ok
 
-    def registrar_atividade_humana(self, contato, agora=None):
+    def registrar_atividade_humana(self, contato, agora=None, eco_id=None,
+                                   tipo=None):
         """Mensagem enviada pelo app (echo da Coexistência): o humano
         está na conversa — confirma o handoff e suspende a Renata.
-        Nunca reativa automação."""
+        Nunca reativa automação. V2.3.3: registra o eco (metadados, sem
+        conteúdo) e audita a tomada de controle; eco duplicado é
+        idempotente. Retorna dict com o que aconteceu."""
         est = self._estado(contato)
+        ja_humano = bool(est.get("humano_ativo"))
+        eco_novo = None
+        if eco_id and self.store is not None:
+            try:
+                eco_novo = self.store.registrar_eco(eco_id, contato, tipo)
+            except Exception:
+                eco_novo = None
         est["humano_ativo"] = True
         self._confirmar_handoff_estado(est, por="app", agora=agora)
+        ativa = self._oportunidade_ativa(est)
+        codigo = ativa.get("codigo") if ativa else None
+        if ativa is not None:
+            ativa["responsavel"] = "alex"
+            if self.store is not None and codigo:
+                try:
+                    self.store.atualizar_oportunidade(
+                        codigo, responsavel="alex")
+                except Exception:
+                    pass
+        if not ja_humano or eco_novo:
+            self._auditar("humano_app", "eco_controle_humano",
+                          contato=contato, codigo=codigo,
+                          detalhe="tipo=%s" % (tipo or "?"))
         self.salvar()
-        return est
+        return {"contato": contato, "humano_ativo": True,
+                "ja_estava_humano": ja_humano, "eco_novo": eco_novo,
+                "codigo": codigo}
+
+    # -- comandos administrativos (V2.3.3) --------------------------------
+    # Sintaxe reservada, só do número pessoal autorizado (validado no
+    # webhook, com assinatura obrigatória). O Luna NÃO participa: é
+    # parsing determinístico + validação do código DF-###.
+    _RE_COMANDO_ADMIN = re.compile(
+        r"^/(pendentes|status|assumir|liberar|encerrar)\b\s*(DF-\d+)?\s*$",
+        re.IGNORECASE)
+
+    def _oportunidade_por_codigo(self, codigo):
+        codigo = str(codigo or "").upper()
+        for contato, est in self.contatos.items():
+            for opp in est.get("oportunidades") or []:
+                if str(opp.get("codigo") or "").upper() == codigo:
+                    return contato, est, opp
+        if self.store is not None:
+            reg = self.store.get_oportunidade_por_codigo(codigo)
+            if reg:
+                est = self._estado(reg["contato"])
+                opp = {"id": reg["id"], "codigo": reg["codigo"],
+                       "status": reg["status"],
+                       "responsavel": reg["responsavel"]}
+                opp.update(reg["dados"] or {})
+                if not any(o.get("id") == reg["id"]
+                           for o in est.get("oportunidades") or []):
+                    est.setdefault("oportunidades", []).append(opp)
+                return reg["contato"], est, opp
+        return None, None, None
+
+    def _resumo_atendimento_admin(self, contato, est, opp):
+        nome = est.get("nome") or "sem nome"
+        tipo = opp.get("tipo_evento") or est.get("tipo_evento") or "evento"
+        data = opp.get("data") or est.get("data") or "sem data"
+        resp = opp.get("responsavel") or "renata"
+        return "%s — %s\n%s · %s · responsável: %s · status: %s" % (
+            opp.get("codigo"), nome, tipo, data, resp,
+            opp.get("status") or "aberta")
+
+    def listar_pendentes_admin(self):
+        """Texto da central do produtor: atendimentos abertos que
+        precisam de atenção + pendências da fila."""
+        linhas = []
+        vistos = set()
+        for contato, est in self.contatos.items():
+            for opp in est.get("oportunidades") or []:
+                if opp.get("status") == "encerrada":
+                    continue
+                if not (est.get("humano_ativo")
+                        or est.get("encaminhado_alex")
+                        or opp.get("responsavel") == "alex"):
+                    continue
+                if opp.get("codigo") in vistos:
+                    continue
+                vistos.add(opp.get("codigo"))
+                linhas.append(self._resumo_atendimento_admin(
+                    contato, est, opp))
+        pendencias = []
+        if self.store is not None:
+            try:
+                pendencias = self.store.list_pendencias()
+            except Exception:
+                pendencias = []
+        partes = ["📋 Atendimentos pendentes"]
+        partes.append("\n\n".join(linhas) if linhas
+                      else "Nenhum atendimento aguardando você. ✅")
+        if pendencias:
+            partes.append("Pendências na fila: %d (ex.: %s)" % (
+                len(pendencias),
+                pendencias[0].get("descricao") or pendencias[0].get("tipo")))
+        partes.append("Comandos: /assumir DF-### · /liberar DF-### · "
+                      "/encerrar DF-### · /status DF-###")
+        return "\n\n".join(partes)
+
+    def processar_comando_admin(self, remetente, mensagem_id, texto,
+                                codigo_citado=None, agora=None):
+        """Executa um comando administrativo já autenticado pelo webhook
+        (número autorizado + assinatura válida). Idempotente por
+        mensagem_id. Retorna {"acao": "admin", "mensagens": [resposta
+        para o número pessoal], ...} — a resposta NUNCA vai ao cliente."""
+        texto_limpo = (texto or "").strip()
+        m = self._RE_COMANDO_ADMIN.match(texto_limpo)
+        if not m:
+            return {"acao": "admin_invalido",
+                    "mensagens": ["Comando não reconhecido. Use "
+                                  "/pendentes, /status DF-###, "
+                                  "/assumir DF-###, /liberar DF-### ou "
+                                  "/encerrar DF-###."]}
+        comando = m.group(1).lower()
+        codigo = (m.group(2) or codigo_citado or "")
+        codigo = codigo.upper() if codigo else None
+        # Idempotência: mesmo message_id nunca executa duas vezes.
+        if mensagem_id and self.store is not None:
+            try:
+                if self.store.comando_ja_processado(mensagem_id):
+                    return {"acao": "admin_duplicado", "mensagens": []}
+            except Exception:
+                pass
+        resultado = self._executar_comando_admin(comando, codigo)
+        if mensagem_id and self.store is not None:
+            try:
+                self.store.marcar_comando_processado(
+                    mensagem_id, comando="/%s %s" % (comando, codigo or ""),
+                    resultado=resultado.get("acao"))
+            except Exception:
+                pass
+        self._auditar("admin", "comando_%s" % comando,
+                      contato=resultado.get("contato"), codigo=codigo,
+                      detalhe=resultado.get("acao"))
+        return resultado
+
+    def _executar_comando_admin(self, comando, codigo):
+        if comando == "pendentes":
+            return {"acao": "admin_pendentes",
+                    "mensagens": [self.listar_pendentes_admin()]}
+        if not codigo:
+            # Sem código NADA é alterado (marketing: nunca adivinhar).
+            return {"acao": "admin_sem_codigo",
+                    "mensagens": ["Qual atendimento? Manda o código, "
+                                  "ex.: /%s DF-104.\n\n%s"
+                                  % (comando,
+                                     self.listar_pendentes_admin())]}
+        contato, est, opp = self._oportunidade_por_codigo(codigo)
+        if opp is None:
+            return {"acao": "admin_codigo_invalido",
+                    "mensagens": ["Não achei o atendimento %s. "
+                                  "Confere o código em /pendentes."
+                                  % codigo]}
+        if comando == "status":
+            return {"acao": "admin_status", "contato": contato,
+                    "mensagens": [self._resumo_atendimento_admin(
+                        contato, est, opp)]}
+        if comando == "assumir":
+            est["humano_ativo"] = True
+            self._confirmar_handoff_estado(est, por="admin")
+            opp["responsavel"] = "alex"
+            if self.store is not None:
+                self.store.atualizar_oportunidade(codigo,
+                                                  responsavel="alex")
+            self.salvar()
+            return {"acao": "admin_assumido", "contato": contato,
+                    "mensagens": ["✅ %s sob seu controle. A Renata "
+                                  "fica em silêncio nessa conversa."
+                                  % codigo]}
+        if comando == "liberar":
+            # Liberar devolve a conversa à Renata SEM mudar o status
+            # comercial da oportunidade (não contrata nem cancela nada).
+            est["humano_ativo"] = False
+            est["encaminhado_alex"] = False
+            est["sessao_encerrada"] = False
+            opp["responsavel"] = "renata"
+            if self.store is not None:
+                self.store.atualizar_oportunidade(codigo,
+                                                  responsavel="renata")
+            self.salvar()
+            return {"acao": "admin_liberado", "contato": contato,
+                    "mensagens": ["✅ %s liberado para a Renata. "
+                                  "Status comercial não mudou." % codigo]}
+        if comando == "encerrar":
+            # Encerrar fecha ESTA oportunidade; não apaga o cliente nem
+            # mexe em outros eventos dele.
+            opp["status"] = "encerrada"
+            opp["responsavel"] = "alex"
+            if est.get("oportunidade_ativa") == opp.get("id"):
+                # Refinamento Astra (12/12): "encerrou" encerra a
+                # SESSÃO HUMANA preservando o histórico; o retorno do
+                # cliente NÃO vira atendimento novo automaticamente
+                # (silêncio até comando/liberação explícita).
+                est["humano_ativo"] = False
+                est["encaminhado_alex"] = True
+                est["sessao_encerrada"] = True
+            if self.store is not None:
+                self.store.atualizar_oportunidade(
+                    codigo, status="encerrada", responsavel="alex")
+            self.salvar()
+            return {"acao": "admin_encerrado", "contato": contato,
+                    "mensagens": ["✅ Atendimento %s encerrado. O "
+                                  "histórico do cliente fica guardado."
+                                  % codigo]}
+        return {"acao": "admin_invalido", "mensagens": []}
 
     def registrar_falha_envio(self, contato, detalhe=""):
         """Falha de envio/notificação: registra pendência e MANTÉM o
@@ -7318,6 +7626,10 @@ class Renata:
             (est.get("pendencias") or []) + [
                 "falha de envio/notificacao — verificar manualmente"
                 + ((" (%s)" % detalhe) if detalhe else "")]))
+        # V2.3.3: também entra na fila persistente de pendências.
+        self.criar_pendencia(contato, "falha_envio",
+                             "falha de envio/notificacao"
+                             + ((" (%s)" % detalhe) if detalhe else ""))
         self.salvar()
         return est
 

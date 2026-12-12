@@ -86,6 +86,9 @@ PADRAO = {
     # mensagens consecutivas do cliente antes de processar (corrige a
     # pergunta duplicada de "forro e braga"+"brega"). 0 desliga.
     "agrupamento_segundos": 3,
+    # V2.3.3 — números administrativos (pessoal do Adilson), separados
+    # da allowlist comercial. Fail closed: vazio = nenhum comando.
+    "admin_numeros": [],
 }
 
 # Mensagem de fallback para áudio (sem transcrição disponível nesta versão).
@@ -101,7 +104,7 @@ MSG_AUDIO_TEXTO = (
 LIMITE_TEXTO = 4096
 
 # Versão do webhook (exposta em /health, /metrics e /painel).
-VERSAO = "2.3.2-v2.3.2"
+VERSAO = "2.3.3-v2.3.3"
 
 # Páginas públicas exigidas pela Meta para publicar o app (Política de
 # Privacidade e Exclusão de Dados). Servidas pelo próprio webhook em
@@ -175,6 +178,7 @@ ENV_MAP = {
     # pode ser sobrescrito por RENATA_DB_PATH (lido por renata.py).
     "RENATA_ESTADO_DIR": "estado_dir",
     "RENATA_AGRUPAMENTO_SEGUNDOS": "agrupamento_segundos",
+    "RENATA_ADMIN_NUMEROS": "admin_numeros",
 }
 
 
@@ -258,6 +262,7 @@ def carregar_config(caminho=None):
     cfg["dry_run"] = _bool_fail_closed(cfg.get("dry_run"))
     cfg["modo_teste"] = _bool_fail_closed(cfg.get("modo_teste"))
     cfg["teste_allowlist"] = _sanitizar_allowlist(cfg.get("teste_allowlist"))
+    cfg["admin_numeros"] = _sanitizar_allowlist(cfg.get("admin_numeros"))
     return cfg
 
 
@@ -469,13 +474,15 @@ class Nucleo:
         cfg["dry_run"] = _bool_fail_closed(cfg.get("dry_run"))
         cfg["teste_allowlist"] = _sanitizar_allowlist(
             cfg.get("teste_allowlist"))
+        cfg["admin_numeros"] = _sanitizar_allowlist(
+            cfg.get("admin_numeros"))
         self.cfg = cfg
         self.log = log
         self._inicio = time.monotonic()  # para o uptime do /health
         self._contadores = {
             "recebidas": 0, "processadas": 0, "enviadas": 0,
             "ignoradas": 0, "duplicadas": 0, "erros_envio": 0,
-            "erros_assinatura": 0,
+            "erros_assinatura": 0, "ecos": 0,
         }
         self._contadores_lock = threading.Lock()
         # Locks por contato (Tarefa 1): um lock por remetente; contatos
@@ -515,6 +522,7 @@ class Nucleo:
         self._timers = {}
         self._buffer_lock = threading.Lock()
         self._enviadas = {}
+        self._admin_citacoes = {}  # wamid do aviso -> codigo DF-###
         self.fila = queue.Queue()
         self._dedupe_path = os.path.join(cfg["estado_dir"], ".processados_webhook.json")
         self._dedupe = self._carregar_dedupe()
@@ -619,6 +627,7 @@ class Nucleo:
             # produção sem expô-la (ressalva do marketing 12/12/2026).
             "allowlist_tamanho": len(self.cfg.get("teste_allowlist")
                                      or []),
+            "admin_tamanho": len(self.cfg.get("admin_numeros") or []),
             "ativacao_em": (self.renata.ativacao_em.isoformat()
                             if self.renata and self.renata.ativacao_em else None),
             "uptime_segundos": int(time.monotonic() - self._inicio),
@@ -777,23 +786,82 @@ class Nucleo:
 
     def _processar_evento(self, evento):
         """evento: dict do campo `messages` de um change da Meta."""
+        # V2.3.3 — assinatura válida de verdade (app_secret presente e
+        # HMAC conferido no handler). Sem isso, comando administrativo
+        # é recusado (fail closed), mesmo vindo do número certo.
+        self._assinatura_valida = bool(evento.get("_assinatura_valida"))
         # Ecos do aplicativo (Coexistência espelha o que o Alex manda pelo app):
-        # não são mensagens de cliente — ignorar.
+        # não são mensagens de cliente — são a tomada de controle humana.
         for eco in evento.get("smb_message_echoes", []) or []:
-            # RENATA V2.3 — eco = Alex/Adilson falando pelo app: confirma
-            # o recebimento do handoff e suspende a Renata na conversa.
             destino = eco.get("to") or eco.get("recipient_id")
-            self.log.info("Eco do aplicativo (id %s, para %s).",
-                          eco.get("id"), destino)
+            # Log sem conteúdo e com número mascarado (comprovação ao
+            # vivo: este log + tabela ecos + auditoria).
+            self.log.info("Eco do aplicativo recebido (id %s, tipo %s, "
+                          "para %s) — controle humano.",
+                          eco.get("id"), eco.get("type"),
+                          _mascarar_numero(destino))
+            self._contar("ecos")
             if destino and self.renata is not None:
+                # Cancela envios automáticos ainda pendentes (buffer de
+                # agrupamento) para esse contato.
+                with self._buffer_lock:
+                    self._buffers.pop(destino, None)
+                    timer = self._timers.pop(destino, None)
+                if timer is not None:
+                    timer.cancel()
                 try:
-                    self.renata.registrar_atividade_humana(destino)
+                    self.renata.registrar_atividade_humana(
+                        destino, eco_id=eco.get("id"),
+                        tipo=eco.get("type"))
                 except Exception as exc:
                     self.log.warning("Eco: falha ao registrar humano: %s",
                                      exc)
         mensagens = evento.get("messages", []) or []
         for msg in mensagens:
             self._processar_mensagem(msg)
+
+    def _eh_admin(self, remetente):
+        digitos = re.sub(r"\D", "", str(remetente or ""))
+        return bool(digitos) and digitos in (
+            self.cfg.get("admin_numeros") or [])
+
+    def _processar_comando_admin(self, msg, texto):
+        """Rota administrativa V2.3.3: sintaxe reservada (/comando).
+        Exige número administrativo autorizado E assinatura válida.
+        Não autorizado = silêncio total (aviso nunca aparece pro
+        cliente; nem confirma que o comando existe)."""
+        remetente = msg.get("from", "")
+        mid = msg.get("id", "")
+        if not getattr(self, "_assinatura_valida", False):
+            self.log.warning("Comando administrativo recusado: assinatura "
+                             "não comprovada (%s de %s).", mid,
+                             _mascarar_numero(remetente))
+            self._contar("ignoradas")
+            return
+        if not self._eh_admin(remetente):
+            self.log.warning("Comando administrativo de número não "
+                             "autorizado recusado (%s de %s).", mid,
+                             _mascarar_numero(remetente))
+            self._contar("ignoradas")
+            return
+        codigo_citado = None
+        citado_id = (msg.get("context") or {}).get("id")
+        if citado_id:
+            codigo_citado = self._admin_citacoes.get(citado_id)
+        resultado = self.renata.processar_comando_admin(
+            remetente, mid, texto, codigo_citado=codigo_citado)
+        self.log.info("Comando admin de %s: %s -> %s",
+                      _mascarar_numero(remetente), texto[:60],
+                      resultado.get("acao"))
+        for resposta in resultado.get("mensagens") or []:
+            ids = self.enviador.enviar_texto(remetente, resposta) or []
+            # Vincula a resposta ao código citado (resposta por citação).
+            m = re.search(r"\b(DF-\d+)\b", resposta)
+            if m:
+                for mid_enviado in ids:
+                    if mid_enviado:
+                        self._admin_citacoes[mid_enviado] = m.group(1)
+        self._contar("processadas")
 
     def _processar_mensagem(self, msg):
         remetente = msg.get("from", "")
@@ -846,6 +914,15 @@ class Nucleo:
         self._dedupe[mid] = time.time()
         self._salvar_dedupe()
 
+        # V2.3.3 — comando administrativo (sintaxe reservada): rota
+        # própria, antes da allowlist comercial. O número pessoal do
+        # Adilson também testa como cliente; só texto começando com
+        # "/" entra aqui.
+        if tipo == "text":
+            texto_admin = (msg.get("text") or {}).get("body", "")
+            if texto_admin.strip().startswith("/"):
+                self._processar_comando_admin(msg, texto_admin)
+                return
         # Modo de teste: só números da allowlist (fail closed).
         if self.cfg["modo_teste"] and not _autorizado(self.cfg, remetente):
             self.log.info("Fora do allowlist de teste, ignorado: %s (%s).",
@@ -928,6 +1005,13 @@ class Nucleo:
         if mensagens and self.kill_switch_ativo():
             self.log.warning("kill-switch ativo — envio suprimido para "
                              "%s.", _mascarar_numero(remetente))
+            self._contar("ignoradas")
+            return
+        if mensagens and self.renata is not None \
+                and self.renata.controle_humano_ativo(remetente):
+            self.log.warning("Controle humano ativo — envio automático "
+                             "suprimido para %s.",
+                             _mascarar_numero(remetente))
             self._contar("ignoradas")
             return
         if mensagens and self.cfg["modo_teste"] \
@@ -1144,6 +1228,10 @@ def criar_handler(nucleo, cfg, log):
                     if change.get("field") != "messages":
                         continue
                     valor = change.get("value", {}) or {}
+                    # V2.3.3: só é "assinatura válida" com app_secret
+                    # configurado e HMAC conferido acima.
+                    valor["_assinatura_valida"] = bool(
+                        cfg.get("app_secret"))
                     if valor.get("statuses"):
                         log.info("Status de entrega recebido (%d) — só registro.",
                                  len(valor["statuses"]))
