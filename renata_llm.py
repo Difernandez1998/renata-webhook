@@ -105,6 +105,13 @@ _CAMPOS_LLM = {
     "formacao_preferencia_solicitada", "formacao_fora_do_padrao",
     "formacao_requer_alinhamento_alex", "preferencia_economica",
     "intencao_contratacao_alta", "pergunta_som",
+    # V2.3.1 — intenções do cliente no vocabulário do Luna (parecer do
+    # marketing 12/12/2026, item 5): sem esses campos o modelo não tinha
+    # como expressar "desisto"/"quero um humano"/pergunta de preço e a
+    # proposta caía em erro_validacao opaco (2 casos reais no shadow:
+    # "de 2027" e "que ia burra, desisto"). Na mescla, intenção só entra
+    # por OR (True vence; False nunca apaga o determinístico).
+    "desiste", "pede_humano", "pergunta_preco",
 }
 
 _TIPOS_VALIDOS = {
@@ -138,7 +145,10 @@ SYSTEM_PROMPT = (
     "(texto da ocasião quando tipo_evento é 'outros'), "
     "categoria_comercial ('Evento particular' quando tipo_evento é "
     "'outros'), ambiente_tipo (tipo de espaço: salão de festas, sítio, "
-    "buffet, etc., quando o cliente descreve o espaço), data (DD/MM/AAAA), horario (HH:MM, 24h), "
+    "buffet, etc., quando o cliente descreve o espaço), data "
+    "(DD/MM/AAAA; um ano solto como 'de 2027' completa o ano da data "
+    "em discussão no contexto, sem inventar dia/mês), horario "
+    "(HH:MM, 24h), "
     "horario_aproximado (true/false), duracao (ex.: '2 hora(s)', "
     "'90 minutos'), cidade, bairro, local, endereco, publico (número "
     "inteiro de convidados), publico_maximo (true quando o número é um "
@@ -177,7 +187,13 @@ SYSTEM_PROMPT = (
     "o contrato' é intencao_contratacao_alta=true, nunca contratação "
     "confirmada nem disponibilidade. Confirmação anafórica só vale "
     "com pergunta/confirmação pendente ou mensagem citada "
-    "correspondente; sem alvo, não altere dados."
+    "correspondente; sem alvo, não altere dados. Intenções: "
+    "desiste=true quando o cliente desiste de forma inequívoca "
+    "('desisto', 'não quero mais', 'deixa pra lá') — frustração ou "
+    "reclamação sem desistência NÃO é desiste; pede_humano=true "
+    "quando pede para falar com uma pessoa/produtor; "
+    "pergunta_preco=true quando pergunta valor/preço/orçamento "
+    "(nunca informe valores)."
 )
 
 
@@ -295,6 +311,10 @@ LLM_JSON_SCHEMA = {
                 "preferencia_economica": {"type": "boolean"},
                 "intencao_contratacao_alta": {"type": "boolean"},
                 "pergunta_som": {"type": "boolean"},
+                # V2.3.1 — intenções (ver _CAMPOS_LLM).
+                "desiste": {"type": "boolean"},
+                "pede_humano": {"type": "boolean"},
+                "pergunta_preco": {"type": "boolean"},
             },
         },
     },
@@ -445,7 +465,8 @@ def validar_proposta_llm(proposta):
                        "correcao_explicita", "formacao_fora_do_padrao",
                        "formacao_requer_alinhamento_alex",
                        "preferencia_economica",
-                       "intencao_contratacao_alta", "pergunta_som"):
+                       "intencao_contratacao_alta", "pergunta_som",
+                       "desiste", "pede_humano", "pergunta_preco"):
             if isinstance(valor, bool):
                 valido[campo] = valor
         elif campo == "evidencias":
@@ -523,7 +544,17 @@ STATUS_LLM = (
     "novos_dados", "sem_novos_dados", "vazia", "falha_comunicacao",
     "timeout", "erro_validacao", "falha_armazenamento",
     "desligado", "sem_chave",
+    # V2.3.1 — intenção válida sem alteração de campos (desistência,
+    # pedido de humano, pergunta de preço): não é falha do modelo
+    # nem dado novo (parecer do marketing 12/12/2026, item 3).
+    "intencao",
 )
+
+# Campos de intenção: sinalizam o que o cliente quer, sem dado do evento.
+_CAMPOS_INTENCAO_LLM = {
+    "desiste", "pede_humano", "pergunta_preco", "pergunta_som",
+    "intencao_contratacao_alta",
+}
 
 # Campos que são só metadado da interpretação (não são dado do evento).
 _CAMPOS_META_LLM = {"evidencias", "observacao", "correcao_explicita"}
@@ -593,12 +624,29 @@ def interpretar_llm_auditado(texto, contexto=None, provider=None,
         return _fechar("vazia", proposta={})
     proposta = validar_proposta_llm(bruta)
     if not proposta:
+        # V2.3.1 (item 5 do parecer) — diagnóstico sem opacidade:
+        # proposta só com metadado (evidências/observação inválidas ou
+        # vazias) NÃO é erro de validação, é "sem novos dados" — o
+        # modelo não propôs dado nenhum. Campo de dado desconhecido
+        # ou com valor inválido é erro_validacao COM os nomes dos
+        # campos rejeitados no detalhe (só nomes, nunca valores), para
+        # distinguir problema de schema × validador × interpretação.
+        rejeitados = sorted(c for c in bruta
+                            if c not in _CAMPOS_META_LLM)
+        if not rejeitados:
+            return _fechar("sem_novos_dados", proposta={},
+                           detalhe="somente_metadados")
         return _fechar("erro_validacao",
-                       detalhe="todos_os_campos_invalidos")
+                       detalhe="campos_invalidos:"
+                       + ",".join(rejeitados[:10]))
     dados = {c: v for c, v in proposta.items()
              if c not in _CAMPOS_META_LLM and v not in (None, False, [])}
     if not dados:
         return _fechar("sem_novos_dados", proposta=proposta)
+    if set(dados) <= _CAMPOS_INTENCAO_LLM:
+        # Intenção sem alteração de campos: resultado válido e
+        # distinto de falha (ex.: "que ia burra, desisto").
+        return _fechar("intencao", proposta=proposta)
     return _fechar("novos_dados", proposta=proposta)
 
 
@@ -608,7 +656,8 @@ def interpretar_llm(texto, contexto=None, provider=None, config=None):
     interpretar_llm_auditado()."""
     res = interpretar_llm_auditado(texto, contexto=contexto,
                                    provider=provider, config=config)
-    if res["status"] in ("novos_dados", "sem_novos_dados", "vazia"):
+    if res["status"] in ("novos_dados", "sem_novos_dados", "vazia",
+                         "intencao"):
         return res["proposta"]
     return None
 
@@ -655,14 +704,18 @@ def _suporte_textual(campo, valor, texto_atual, citacao):
             return True
         if "meia" in tokens and "noite" in tokens and h == 0:
             return True
-        # "2h da tarde" sustenta 14:00 (token 2); "8 da noite" sustenta
-        # 20:00 (token 8); "20h" sustenta 20:00 (token 20).
-        return str(h) in tokens or str(h - 12) in tokens \
-            or str(h + 12) in tokens
+        # "2h da tarde" sustenta 14:00 (número 2); "8 da noite" sustenta
+        # 20:00 (número 8); "20h" sustenta 20:00 (número 20). O número
+        # pode vir colado ao "h" ("1h fa tarde" -> 13:00, caso real
+        # 11/12: sem isso o Luna era rejeitado e o determinístico
+        # 01:00 vencia — parecer do marketing 12/12, item 2).
+        numeros = set(re.findall(r"\d+", corpus))
+        return str(h) in numeros or str(h - 12) in numeros \
+            or str(h + 12) in numeros
     if campo == "publico":
-        return str(valor) in tokens
+        return str(valor) in set(re.findall(r"\d+", corpus))
     if campo == "integrantes":
-        if str(valor) in tokens:
+        if str(valor) in set(re.findall(r"\d+", corpus)):
             return True
         # "banda reduzida/compacta/mínimo possível" sustenta 3;
         # "banda completa" sustenta a preferência (sem nº exato, o
@@ -672,7 +725,7 @@ def _suporte_textual(campo, valor, texto_atual, citacao):
             "minima", "reeuzida", "enxuta", "enxuto"})
     if campo == "duracao":
         m = re.search(r"(\d+)", str(valor))
-        return bool(m) and m.group(1) in tokens
+        return bool(m) and m.group(1) in set(re.findall(r"\d+", corpus))
     if campo in ("estilos", "instrumentos_adicionais"):
         # Diminutivo/gíria sustenta o estilo ("forrozin", "breguinha").
         def _sustenta(v):
@@ -842,6 +895,13 @@ def validar_central(proposta, texto, contexto=None, estado=None,
                     continue
                 rejeitados[campo] = "confirmacao_sem_alvo"
                 proposta.pop(campo, None)
+    def _complemento_ano(campo, valor):
+        # V2.3.1 — "de 2027" completa a data em discussão (mesmo
+        # dia/mês do estado, ano dito na mensagem atual).
+        return (campo == "data" and estado.get("data")
+                and str(valor)[:5] == str(estado["data"])[:5]
+                and str(valor)[6:] in _norm(texto))
+
     for campo, valor in (proposta or {}).items():
         if campo in _CAMPOS_META_LLM:
             continue
@@ -859,8 +919,9 @@ def validar_central(proposta, texto, contexto=None, estado=None,
             continue
         if campo in _CAMPOS_EVIDENCIA and not _suporte_textual(
                 campo, valor, texto, citacao):
-            rejeitados[campo] = "sem_evidencia_textual"
-            continue
+            if not _complemento_ano(campo, valor):
+                rejeitados[campo] = "sem_evidencia_textual"
+                continue
         # Evidência declarada pelo modelo precisa conferir com o texto
         # (mensagem atual, citação ou histórico recente do cliente).
         trecho = evidencias.get(campo)
@@ -870,7 +931,8 @@ def validar_central(proposta, texto, contexto=None, estado=None,
                                              or []))
             corpus = _norm(texto) + " " + _norm(citacao) + " " \
                 + _norm(historico)
-            if _norm(trecho) not in corpus:
+            if _norm(trecho) not in corpus \
+                    and not _complemento_ano(campo, valor):
                 rejeitados[campo] = "evidencia_nao_confere"
                 continue
         if campo == "data" and referencia is not None:
@@ -1010,6 +1072,13 @@ def mesclar_prioridade(info_det, proposta_aceita, texto,
     campos_luna = []
     for campo, valor in proposta_aceita.items():
         if campo == "a_definir":
+            continue
+        # V2.3.1 — intenções de segurança só entram por OR: o Luna pode
+        # sinalizar desistência/pedido de humano/preço que o
+        # determinístico não viu, mas um False do modelo NUNCA apaga a
+        # detecção determinística (proteção do código).
+        if campo in ("desiste", "pede_humano", "pergunta_preco") \
+                and not valor:
             continue
         info[campo] = valor
         campos_luna.append(campo)

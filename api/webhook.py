@@ -75,7 +75,7 @@ PADRAO = {
     "port": 8793,
     "dry_run": True,               # True = não envia nada pela API
     "modo_teste": True,            # True = só responde ao allowlist
-    "teste_allowlist": [],  # SANITIZADO p/ GitHub: allowlist real vem da env var RENATA_TESTE_ALLOWLIST
+    "teste_allowlist": [],  # allowlist vem de RENATA_TESTE_ALLOWLIST no Render
     "estado_dir": os.path.join(BASE_DIR, "estado"),
     "audio_dir": os.path.join(BASE_DIR, "audio"),
     "log_dir": os.path.join(BASE_DIR, "logs"),
@@ -99,7 +99,7 @@ MSG_AUDIO_TEXTO = (
 LIMITE_TEXTO = 4096
 
 # Versão do webhook (exposta em /health, /metrics e /painel).
-VERSAO = "2.3.0-v2.3"
+VERSAO = "2.3.1-v2.3.1"
 
 # Páginas públicas exigidas pela Meta para publicar o app (Política de
 # Privacidade e Exclusão de Dados). Servidas pelo próprio webhook em
@@ -849,6 +849,20 @@ class Nucleo:
     def _enviar_resultado(self, remetente, resultado):
         acao = resultado.get("acao")
         mensagens = resultado.get("mensagens") or []
+        # V2.3.1 — defesa em profundidade (checklist do marketing
+        # 12/12): allowlist e kill switch revalidados ANTES do envio,
+        # não só antes do processamento.
+        if mensagens and self.kill_switch_ativo():
+            self.log.warning("kill-switch ativo — envio suprimido para "
+                             "%s.", remetente)
+            self._contar("ignoradas")
+            return
+        if mensagens and self.cfg["modo_teste"] \
+                and remetente not in self.cfg["teste_allowlist"]:
+            self.log.warning("Fora do allowlist — envio suprimido para "
+                             "%s.", remetente)
+            self._contar("ignoradas")
+            return
         self.log.info("Renata -> %s: ação=%s, %d mensagem(ns).",
                       remetente, acao, len(mensagens))
         for texto in mensagens:

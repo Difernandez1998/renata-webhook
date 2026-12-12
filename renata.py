@@ -257,6 +257,16 @@ MSG_PREFERENCIA_ECONOMICA = (
 MSG_INTENCAO_CONTRATACAO_ALTA = (
     "Showw! Vou te passar pro Alex agora pra ele alinhar o contrato "
     "contigo 😊")
+# V2.3.1 — desistência explícita (parecer do marketing 12/12/2026):
+# uma despedida curta e respeitosa e para por aí — sem nova pergunta,
+# sem vídeo, sem resumo, sem insistir. Frustração SEM desistência:
+# oferece o humano uma vez, sem transformar reclamação em desistência.
+MSG_DESISTENCIA = (
+    "Poxa, desculpa pela confusão! Vou parar por aqui. Se precisar "
+    "da gente, estamos à disposição. 💙")
+MSG_FRUSTRACAO_OFERECE_HUMANO = (
+    "Poxa, desculpa pela confusão! 😊 Quer que eu te passe direto "
+    "pro Alex, nosso produtor?")
 MSG_FOLLOWUP_24H = "Oii, tudo bem? 😊 Bora continuar planejando teu evento?"
 MSG_FOLLOWUP_72H = "Oii! Ainda tá organizando teu evento? Tô por aqui pra ajudar 😊"
 MSG_FOLLOWUP_7D = "Oii, tudo bem? Ficou alguma dúvida da proposta? Me fala que te ajudo 😊"
@@ -650,17 +660,16 @@ VIDEOS = [
     {"id": "V6", "url": "https://www.instagram.com/reel/DdRmMKJRWNg/",
      "descricao": "Show (14/09/2026)",
      "perfis": ["banda_completa", "show"]},
-    # V2.3 — candidatos identificados no Instagram do Adilson
-    # (11/12/2026 ~23:02), aguardando confirmação final dele.
-    # Parecer do marketing (23:08, aprovado pelo Adilson): NÃO usar
-    # antes da confirmação — casamento/aniversário caem no principal
-    # (Bruno Vanderlei) até ele confirmar; aí é só apontar na tabela.
+    # V2.3 — vídeos identificados no Instagram do Adilson
+    # (11/12/2026 ~23:02). Eram candidatos aguardando confirmação;
+    # o Adilson aprovou TODOS os vídeos em 11/12/2026 23:58 e o
+    # catálogo integral foi ativado na V2.3.1 (parecer 12/12).
     {"id": "V8", "url": "https://www.instagram.com/reel/DgF86eLhG2_/",
-     "descricao": "Casamento (23/11/2026) — candidato, confirmar",
-     "perfis": ["casamento"], "candidato": True},
+     "descricao": "Casamento (23/11/2026)",
+     "perfis": ["casamento"]},
     {"id": "V9", "url": "https://www.instagram.com/reel/DJfHMz2uL5f/",
-     "descricao": "Aniversário (10/05/2025) — candidato, confirmar",
-     "perfis": ["aniversario"], "candidato": True},
+     "descricao": "Aniversário (10/05/2025)",
+     "perfis": ["aniversario"]},
     # Bar (Adilson, 11/12/2026 ~23:04): reel "Que musicão! Se tu gosta
     # de forró, gosta menos que a gente" + "forró da gota" (2º vídeo da
     # ocasião bar — regra dele: 1 vídeo, no máximo 2).
@@ -696,9 +705,9 @@ _VIDEOS_ROTACAO = [v for v in VIDEOS if v["id"] != "V7"]
 # não há vídeo da ocasião exata, e também o vídeo de confraternização.
 VIDEO_PRINCIPAL_ID = "V2"
 VIDEOS_POR_OCASIAO = {
-    "casamento": None,        # V8 candidato — só após confirmação
+    "casamento": "V8",        # aprovado pelo Adilson 11/12 23:58
     "quinze_anos": "V5",      # 15 anos da Júlia — confirmado 23:04
-    "aniversario": None,      # V9 candidato — só após confirmação
+    "aniversario": "V9",      # aprovado pelo Adilson 11/12 23:58
     "confraternizacao": "V2",  # Bruno Vanderlei Advogados (= principal)
     "corporativo": "V2",
     "bar": ["V10", "V11"],    # Que musicão + forró da gota (23:04)
@@ -742,6 +751,36 @@ def selecionar_videos(tipo_evento, estilos, integrantes, ocasiao=None,
         principal = por_id.get(VIDEO_PRINCIPAL_ID)
         escolhidos = [principal] if principal else []
     return escolhidos[:2]
+
+
+# V2.3.1 — frase do vídeo por ocasião, SEM rótulo interno (parecer do
+# marketing 12/12/2026): nome interno, data de publicação e categoria
+# são administrativos e não vão ao cliente ("🎬 Confraternização do
+# time Bruno Vanderlei Advogados (26/11/2025)" vazou no teste ao vivo).
+_FRASES_VIDEO = {
+    "casamento": "Olha um pouquinho de como são nossos shows em "
+                 "casamentos! 💙",
+    "aniversario": "Olha um pouquinho de como são nossos shows em "
+                   "aniversários! 🥳",
+    "quinze_anos": "Olha um pouquinho de como são nossos shows em "
+                   "festas de 15 anos! ✨",
+    "confraternizacao": "Olha um pouquinho de como são nossos shows "
+                        "em confraternizações! 🔥",
+    "corporativo": "Olha um pouquinho de como são nossos shows em "
+                   "eventos de empresa! 🔥",
+    "bar": "Olha um pouquinho de como é nosso show no bar! 🍻",
+    "sao_joao": "Olha um pouquinho de como é nosso São João! 🪗",
+    "carnaval": "Olha um pouquinho de como é nosso Carnaval! 🎉",
+    "prefeitura": "Olha um pouquinho de como é nosso show! 🎉",
+}
+
+
+def msg_videos(tipo_evento, videos):
+    """Mensagem única dos vídeos: frase natural da ocasião + link(s).
+    Nunca a descrição interna do catálogo."""
+    frase = _FRASES_VIDEO.get(tipo_evento, MSG_VIDEOS)
+    links = [v["url"] for v in videos if v.get("url")]
+    return "\n".join([frase] + links)
 
 
 # ---------------------------------------------------------------------------
@@ -1581,9 +1620,40 @@ def _intencao_contratacao_alta_texto(t):
         r"^\s*quero fechar\s*[.!?]*$", t or ""))
 
 
-def extrair(texto, referencia=None, pergunta=None):
+def _desistencia_texto(t):
+    """V2.3.1 — desistência inequívoca (intenção geral, não lista de
+    frases): radical do verbo desistir em qualquer conjugação
+    ("desisto" não casava com o antigo "desisti" — foi o bug do teste
+    ao vivo: o cliente desistiu e a Renata continuou perguntando),
+    negação de contratação/interesse e pedido de parar. Frustração
+    sem desistência NÃO entra aqui (ver _frustracao_texto)."""
+    return bool(re.search(
+        r"\bdesist\w*\b|"
+        r"\bn[ãa]o quero mais\b|\bn[ãa]o vou (mais )?contratar\b|"
+        r"\bn[ãa]o tenho (mais )?interesse\b|"
+        r"\bdeixa pra l[áa]\b|\besquece( isso)?\b|"
+        r"\bcancela(r)?\s+(tudo|o evento|a contrata[çc][ãa]o|isso)\b|"
+        r"\bpara por aqui\b|\bpode parar\b|\bn[ãa]o precisa mais\b",
+        t or ""))
+
+
+def _frustracao_texto(t):
+    """V2.3.1 — frustração/reclamação SEM desistência: o cliente está
+    irritado com o atendimento, mas não disse que desistiu. A Renata
+    oferece o humano uma vez; não encerra nem insiste."""
+    return bool(re.search(
+        r"\bnao (ta |esta )?entend\w*\b|\bque demora\b|"
+        r"\b(muita|quanta)(s)? pergunta(s)?\b|\bcans\w+ de responder\b|"
+        r"\bvoce e (um )?robo\b|\bque (ia|robo) burra?\b|"
+        r"\bpara de perguntar\b|\bchega de pergunta\b",
+        t or ""))
+
+
+def extrair(texto, referencia=None, pergunta=None, pergunta_parceiro=None):
     """Extrai os campos que o cliente informou. Não inventa nada: só registra
-    o que foi detectado no texto."""
+    o que foi detectado no texto. V2.3.1 — `pergunta_parceiro` é o 2º
+    campo da pergunta combinada (ex.: estilos+integrantes): a resposta
+    ao parceiro também é resposta em contexto."""
     t = _normalizar(texto)
     # V2.3 — typo de período sem espaço ("de 2h d atarde" = 14h, teste
     # real 11/12/2026): normaliza antes de qualquer extração para o
@@ -1893,6 +1963,12 @@ def extrair(texto, referencia=None, pergunta=None):
         out["estilos"] = estilos
 
     # --- formação: nº de integrantes / instrumentos ---
+    # V2.3.1 — contexto da formação vale também quando ela é o
+    # parceiro da pergunta combinada (estilos+integrantes): responder
+    # "enxuta" à opção que a própria Renata ofereceu ("formação
+    # enxuta ou banda toda?") é resposta em contexto, não gíria nova.
+    _ctx_formacao = pergunta == "integrantes" \
+        or pergunta_parceiro == "integrantes"
     # Ajuste fino V2.3 — preferência ≠ formação confirmada: pedido
     # abaixo do trio (voz e violão) e preferência econômica são
     # registrados para alinhamento do Alex, sem virar "compacta".
@@ -1921,7 +1997,7 @@ def extrair(texto, referencia=None, pergunta=None):
     elif "banda completa" in t or "formação completa" in t \
             or "formacao completa" in t \
             or re.search(r"^\s*(é|e)?\s*completa\s*[.!?]*$", t) \
-            or (pergunta == "integrantes" and "completa" in t):
+            or (_ctx_formacao and "completa" in t):
         out["formacao_preferencia"] = "completa"
     elif "formação compacta" in t or "formacao compacta" in t:
         out["integrantes"] = 3
@@ -1941,11 +2017,25 @@ def extrair(texto, referencia=None, pergunta=None):
         out["integrantes"] = 3
         out["formacao_preferencia"] = "compacta"
         out["integrantes_aproximado"] = True
-    elif pergunta == "integrantes" and re.search(
+    elif _ctx_formacao and re.search(
             r"pouca gente|pouquinha gente|reduzida", t):
         out["integrantes"] = 3
         out["formacao_preferencia"] = "compacta"
         out["integrantes_aproximado"] = True
+    # V2.3.1 — opção oferecida pela própria Renata, respondida pelada
+    # no contexto da formação ("enxuta", "banda toda"), e comparativo
+    # aplicado à formação ("formação menor"): preferência validada
+    # que precisa chegar ao resumo (integridade estado→resumo, P0).
+    # Fora do contexto, "enxuta" solta não vira formação.
+    elif _ctx_formacao and re.search(
+            r"^\s*(a\s+)?(mais\s+)?enxut[ao]\s*[.!?]*$|"
+            r"\bforma[çc][ãa]o\s+(mais\s+)?(enxut[ao]|menor|reduzida)\b|"
+            r"\b(mais\s+)?enxut[ao]\s+mesmo\b", t):
+        out["formacao_preferencia"] = "compacta"
+    elif _ctx_formacao and re.search(
+            r"^\s*(a\s+)?banda\s+toda\s*[.!?]*$|"
+            r"\bforma[çc][ãa]o\s+(mais\s+)?(maior|completa)\b", t):
+        out["formacao_preferencia"] = "completa"
     if out.get("formacao_fora_do_padrao"):
         # Fora do padrão nunca é apresentado como compacta confirmada.
         # Contagem explícita (1/2) fica registrada como solicitação;
@@ -2109,11 +2199,15 @@ def extrair(texto, referencia=None, pergunta=None):
     # local="Isso", zerou a busca e a pesquisa seguinte apresentou a
     # cidade (Ipojuca) como se fosse o espaço. Anáforas e confirmações
     # ("isso", "esse", "sim sim") estão na lista de exclusão.
+    # V2.3.1 — mensagem com outra intenção (desistência, frustração)
+    # não é nome de lugar: sem evidência de local, nada é gravado
+    # (anti-contaminação).
     if "local" not in out and pergunta in ("local", "cidade_bairro",
                                            "local_tipo") \
             and not out.get("em_casa") and not out.get("tipo_evento") \
             and "local_regiao" not in out \
             and "cidade" not in out \
+            and not _desistencia_texto(t) and not _frustracao_texto(t) \
             and not re.search(r"\bessa hora mesmo\b|\bisso mesmo\b|"
                               r"\bpode ser\b|\besse aí\b|\bexatamente\b|"
                               r"\bisso aí\b|\bisso\b|\besse\b|\bessa\b|"
@@ -2128,7 +2222,17 @@ def extrair(texto, referencia=None, pergunta=None):
         # "balrom"). Camada (b) do item 05: proteção determinística.
         txt = _limpar_risada(txt)
         palavras = txt.split()
+        # V2.3.1 — forma de nome, não de frase: nome de estabelecimento
+        # não começa com palavra de função ("que...", "eu...", "vou...")
+        # nem traz cláusula separada por vírgula. Proteção geral por
+        # evidência/forma — sem cadastrar palavras do caso concreto.
+        _FUNCAO = ("que", "eu", "vou", "quero", "queria", "não", "nao",
+                   "isso", "esse", "essa", "isto", "este", "esta",
+                   "porque", "pois", "mas", "então", "entao", "aí", "ai",
+                   "olha", "peraí", "perai", "pera", "calma", "gente")
         if 1 <= len(palavras) <= 4 \
+                and "," not in txt \
+                and palavras[0].lower() not in _FUNCAO \
                 and not any(re.search(r"\d", w) for w in palavras) \
                 and palavras[0].lower() not in _LOCAL_EXCLUSOES \
                 and txt not in ("sim", "sim sim", "não", "nao", "certo", "ok",
@@ -2187,8 +2291,16 @@ def extrair(texto, referencia=None, pergunta=None):
         out["pede_desconto"] = True
     if re.search(r"atendimento humano|falar com (uma )?pessoa|falar com alguém|falar com alguem|falar (direto )?com o alex|chama(r)? o alex|(me )?passa pro alex|falar com o produtor", t):
         out["pede_humano"] = True
-    if re.search(r"desisti|não quero mais|nao quero mais|cancela|não vou contratar|nao vou contratar|deixa pra lá|deixa pra la", t):
+    if _desistencia_texto(t):
         out["desiste"] = True
+    elif _frustracao_texto(t):
+        # Frustração sem desistência: oferece humano, não encerra.
+        out["frustracao"] = True
+    if re.search(r"\bdemora(ndo)? (demais|muito)\b|\bquero resolver "
+                 r"logo\b|\bcom urgencia\b|\bmuito urgente\b", t):
+        # Impaciência: responde e segue a qualificação (não silencia
+        # nem oferece humano por qualquer pressa).
+        out["impaciencia"] = True
     if re.search(r"quanto (vocês )?pagam|quanto custa (pra vocês|para vocês)|custo de vocês|margem|lucro de vocês|quanto (o|a) (tecladista|baterista|guitarrista) (ganha|recebe)", t):
         out["pede_info_confidencial"] = True
     # Correção 11/12/2026 (bug do print 01:31): "quero saber de valores" e
@@ -2348,6 +2460,13 @@ def extrair(texto, referencia=None, pergunta=None):
         # A ocasião citada é a do evento passado, não a da nova
         # contratação.
         out.pop("tipo_evento", None)
+    # V2.3.1 — proteção geral anti-contaminação (P0 do parecer):
+    # mensagem de desistência NÃO altera campo nenhum do evento.
+    # Sem evidência de dado, nada é gravado — foi assim que
+    # "que ia burra, desisto" virou "Local: Que la Burra, Desisto".
+    if out.get("desiste"):
+        out = {k: v for k, v in out.items()
+               if k in ("desiste", "pergunta_preco")}
     return out
 
 
@@ -4396,6 +4515,29 @@ class Renata:
         novo e o fluxo avança. Retorna (deve_perguntar, mensagem).
         RENATA V2.2.2 — registra o campo perguntado em `ultima_pergunta`:
         é o contexto que decide como "2h" será interpretado na resposta."""
+        # V2.3.1 — nunca reperguntar campo já respondido (P0): se o
+        # estado já tem o dado (resposta neste turno, parceiro da
+        # combinada, espontâneo), a pergunta não sai e o anti-loop
+        # não é consumido nem vira pendência humana.
+        _respondido = {
+            "data": bool(est.get("data") or est.get("data_indefinida")),
+            "local": bool(est.get("local") or est.get("local_regiao")
+                          or est.get("em_casa")),
+            "cidade_bairro": bool(est.get("cidade") or est.get("bairro")),
+            "horario": bool(est.get("horario")),
+            "duracao": bool(est.get("duracao")),
+            "tipo_evento": bool(est.get("tipo_evento")),
+            "estilos": bool(est.get("estilos")),
+            "integrantes": bool(
+                est.get("integrantes")
+                or est.get("formacao_preferencia")
+                or est.get("formacao_preferencia_solicitada")),
+            "endereco": bool(est.get("endereco")),
+            "local_tipo": est.get("local_tipo") in (
+                "residencia", "estabelecimento"),
+        }
+        if _respondido.get(campo):
+            return False, None
         est["ultima_pergunta"] = campo
         cont = (est.get("perguntas_repetidas") or {}).get(campo, 0)
         # V2.2.4 — conteúdo explicativo já apresentado NÃO se repete: a
@@ -4683,6 +4825,9 @@ class Renata:
         res = self._processar_interno(contato, mensagem_id, texto,
                                       agora=agora, citacao=citacao)
         if res.get("mensagens"):
+            # V2.3.1 — nunca duas mensagens idênticas no mesmo turno
+            # (pergunta duplicada, P0): dedupe preservando a ordem.
+            res["mensagens"] = list(dict.fromkeys(res["mensagens"]))
             res["mensagens"] = validar_saida(
                 res["mensagens"], res.get("estado") or {})
         # RENATA V2.3 — histórico completo: as mensagens da Renata também
@@ -4789,7 +4934,9 @@ class Renata:
         est["ultima_atividade"] = agora.isoformat()
 
         info = extrair(texto, referencia=agora,
-                       pergunta=est.get("ultima_pergunta"))
+                       pergunta=est.get("ultima_pergunta"),
+                       pergunta_parceiro=est.get(
+                           "ultima_pergunta_parceiro"))
 
         # RENATA V2.2.4 — modelo de linguagem, FASES do marketing
         # (11/12/2026): Fase 1 "observacao" (shadow mode — o modelo
@@ -4916,7 +5063,8 @@ class Renata:
             # e sem derrubar a conversa no meio do fluxo).
             if status_llm != "desligado":
                 self.llm_contadores["total"] += 1
-                if status_llm in ("novos_dados", "sem_novos_dados"):
+                if status_llm in ("novos_dados", "sem_novos_dados",
+                                  "intencao"):
                     self.llm_contadores["ok"] += 1
                     est["llm_falhas_seguidas"] = 0
                 elif status_llm == "vazia":
@@ -4943,6 +5091,26 @@ class Renata:
                         "detalhe": "log_llm_shadow nao gravavel"}]
                 except Exception:
                     pass
+
+        # V2.3.1 — complemento de ano ("de 2027" logo depois de
+        # "dia 30/01"): completa/corrige o ano da data em discussão
+        # usando o histórico/estado (parecer do marketing 12/12,
+        # item 3A). Sem data em discussão, é insuficiente — não
+        # inventa dia/mês.
+        _m_ano = re.match(r"^\s*(?:de\s+)?(20\d{2})\s*[.!?]*$",
+                          _normalizar(texto))
+        if _m_ano and not info.get("data"):
+            _ano = int(_m_ano.group(1))
+            if est.get("data"):
+                _d, _mes, _a = est["data"].split("/")
+                if int(_a) != _ano:
+                    info["data"] = "%s/%s/%04d" % (_d, _mes, _ano)
+            elif (est.get("data_parcial") or {}).get("dia") \
+                    and (est.get("data_parcial") or {}).get("mes"):
+                info["data"] = "%02d/%02d/%04d" % (
+                    est["data_parcial"]["dia"],
+                    est["data_parcial"]["mes"], _ano)
+                est["data_parcial"] = None
 
         # RENATA V2.2.3 + ajuste fino V2.3 — anáfora ("essa hora
         # mesmo", "isso mesmo", "é essa mesma"): só altera dado com
@@ -5006,6 +5174,26 @@ class Renata:
         # traz. Uma vez detectado, o perfil é mantido no atendimento.
         if est.get("perfil_tom") is None:
             est["perfil_tom"] = _detectar_perfil(texto, info)
+
+        # V2.3.1 — desistência é terminal para este atendimento: depois
+        # da despedida, silêncio. Só volta se o cliente trouxer uma
+        # NOVA intenção de contratação (novo evento), sem insistir.
+        if est.get("desistencia_encerrada"):
+            _nova_intencao = bool(
+                info.get("tipo_evento") or info.get("ocasiao_informada")
+                or info.get("intencao_contratacao_alta")
+                or re.search(r"\b(quero|queria|preciso|voltei|"
+                             r"mudei de ideia)\b.*\b(contratar|fechar|"
+                             r"show|evento|banda)\b",
+                             _normalizar(texto)))
+            if not _nova_intencao:
+                self.salvar()
+                return {"acao": "suspenso_desistencia",
+                        "mensagens": [], "estado": est}
+            est["desistencia_encerrada"] = False
+            est["followup_suspenso"] = False
+            est["status"] = "03"
+            est["etapa"] = 3
 
         # FRONTEIRA COM O ALEX (decisão do Adilson, 11/12/2026 ~02:12, com
         # correção do marketing 11/12/2026 ~02:13): depois que a Renata
@@ -5075,16 +5263,47 @@ class Renata:
                     "estado": est}
 
         # Cliente desiste -> encerrar e suspender follow-up.
+        # V2.3.1 — desistência explícita interrompe a qualificação
+        # (P0): uma despedida curta e respeitosa, sem alterar campos
+        # (a extração já descartou os dados desta mensagem), sem nova
+        # pergunta, sem vídeo, sem resumo. Depois, silêncio (status
+        # 09 + follow-up suspenso; reengagement só p/ novo evento).
         if info.get("desiste"):
             est["status"] = "09"
             # Jornada comercial V2: motivo da perda só com evidência textual
             # de preço (conservador — sem evidência, "outro").
             est["motivo_perda"] = _motivo_perda_por_texto(texto)
             est["followup_suspenso"] = True
+            est["desistencia_encerrada"] = True
             est["etapa"] = 99
             self._atualizar_oportunidade_ativa(est, status="cancelada")
             self.salvar()
-            return {"acao": "encerrar_desistencia", "mensagens": [],
+            return {"acao": "encerrar_desistencia",
+                    "mensagens": [MSG_DESISTENCIA],
+                    "estado": est}
+
+        # V2.3.1 — frustração sem desistência: oferece o humano UMA
+        # vez e aguarda; se o cliente aceitar ("sim"), encaminha.
+        # Reclamação não vira desistência automática nem insistência.
+        if est.get("oferta_humano_pendente"):
+            est["oferta_humano_pendente"] = False
+            if re.search(r"^\s*(sim|pode|quero|isso|por favor|"
+                         r"claro|manda|passa)\b",
+                         _normalizar(texto)):
+                info["pede_humano"] = True
+        if info.get("frustracao") and not est.get("frustracao_oferecida") \
+                and not any(info.get(c) for c in (
+                    "data", "horario", "duracao", "local", "cidade",
+                    "bairro", "tipo_evento", "estilos", "integrantes",
+                    "formacao_preferencia", "publico")):
+            est["frustracao_oferecida"] = True
+            est["oferta_humano_pendente"] = True
+            est["pendencias"] = list(dict.fromkeys(
+                (est.get("pendencias") or []) +
+                ["cliente frustrado — oferecido atendimento humano"]))
+            self.salvar()
+            return {"acao": "oferecer_humano",
+                    "mensagens": [MSG_FRUSTRACAO_OFERECE_HUMANO],
                     "estado": est}
 
         # Pede atendimento humano -> suspender automação e encaminhar.
@@ -5271,6 +5490,23 @@ class Renata:
                         " Cidade citada (%s) difere da confirmada (%s) "
                         "sem correção explícita — mantido o endereço "
                         "confirmado." % (valor, est["cidade"])).strip()
+                    continue
+                # V2.3.1 — local CONFIRMADO (Maps) não é sobrescrito
+                # por nome solto sem correção explícita do cliente
+                # (anti-contaminação): frase qualquer não troca o
+                # estabelecimento já validado.
+                if campo == "local" and est.get("local_validado") \
+                        and est.get("local") and valor != est["local"] \
+                        and not re.search(
+                            r"na verdade|não é|nao é|corrigindo|errado|"
+                            r"mudei|troquei|agora é|passou a ser|"
+                            r"o certo é|mudou|vai ser (no|na|em)",
+                            _normalizar(texto)):
+                    est["observacoes"] = (
+                        (est.get("observacoes") or "") +
+                        " Local citado (%s) difere do confirmado (%s) "
+                        "sem correção explícita — mantido o confirmado."
+                        % (valor, est["local"])).strip()
                     continue
                 # RENATA V2.1 — repetição abreviada do mesmo local ("na
                 # balrom" depois de "balrom recepcoes"): é o MESMO local —
@@ -6061,8 +6297,41 @@ class Renata:
                         (est.get("pendencias") or []) +
                         ["%s — confirmar com o cliente (produtor)"
                          % _rotulo]))
-            msgs.append(MSG_INTENCAO_CONTRATACAO_ALTA)
+            # V2.3.1 — handoff consolidado: sem mensagem separada de
+            # intenção alta; a única mensagem final é o resumo
+            # terminando com a passagem ao Alex.
             est["etapa"] = 13
+        # V2.3.1 — pergunta pendente sem resposta e mensagem sem dado
+        # novo (complemento solto, ex.: "de 2027" logo depois da data):
+        # NÃO reformular a mesma pergunta no turno seguinte — aguarda
+        # em silêncio (foi a pergunta de local duplicada do teste ao
+        # vivo). Resposta vaga/"não sei"/intenção contam como tentativa
+        # e seguem o fluxo normal (reformulação do anti-loop).
+        _pergunta_pendente = est.get("ultima_pergunta")
+        if _pergunta_pendente and not msgs \
+                and not re.search(
+                    r"^\s*(oi+|ol[áa]|bom dia|boa tarde|boa noite|"
+                    r"e a[íi]|sim|certo|isso( mesmo)?|ok|beleza|"
+                    r"entendi|aham|uhum)\b", _normalizar(texto)) \
+                and est.get("etapa", 3) < 12 \
+                and est.get("ultima_pergunta_turno") == est.get("turno", 0) - 1 \
+                and not est.get("campos_turno") \
+                and not any(info.get(c) for c in (
+                    "pergunta_preco", "pede_humano", "resposta_vaga",
+                    "indefinido", "a_definir", "confirmacao_anaforica",
+                    "intencao_contratacao_alta", "pergunta_som",
+                    "frustracao", "impaciencia", "confirma_contratacao",
+                    "ja_conhece")) \
+                and not any(info.get(c) for c in (
+                    "data", "data_parcial", "horario", "duracao",
+                    "local", "cidade", "bairro", "endereco",
+                    "local_regiao", "tipo_evento", "ocasiao_informada",
+                    "estilos", "integrantes", "formacao_preferencia",
+                    "publico", "ambiente", "ambiente_tipo",
+                    "som_no_local", "em_casa", "nome")):
+            self.salvar()
+            return {"acao": "aguardar_cliente", "mensagens": [],
+                    "estado": est}
         while True:
             etapa = est["etapa"]
             if etapa == 2:  # conexão (conhece / não conhece)
@@ -6290,23 +6559,20 @@ class Renata:
                 elif est.get("local_regiao") \
                         and est.get("local_regiao_validada") \
                         and not est.get("local"):
-                    # V2.2.4 — região confirmada, estabelecimento a
-                    # identificar: hotel, condomínio, resort, residência
-                    # ou outro espaço dentro da região.
-                    deve, msg = self._perguntar_campo(
-                        est, "local",
-                        "E dentro de %s, qual é o espaço do evento? "
-                        "(hotel, condomínio, resort, residência ou outro)"
-                        % est["local_regiao"],
-                        "Só me diz o nome do espaço dentro de %s, por "
-                        "favor — hotel, condomínio, resort ou residência?"
-                        % est["local_regiao"])
-                    if deve:
-                        msgs.append(msg)
-                        est["status"] = "03"
-                        self.salvar()
-                        return {"acao": "perguntar_local",
-                                "mensagens": msgs, "estado": est}
+                    # V2.3.1 — pergunta de tipo de espaço RETIRADA
+                    # definitivamente (parecer do marketing 12/12/2026):
+                    # classificar o espaço (hotel/condomínio/resort/
+                    # residência) é dimensionamento do Alex, igual a
+                    # som/ambiente/público. Era o loop do teste ao vivo
+                    # (perguntou 3x sem aceitar "salão de festa"). Se o
+                    # cliente informar espontaneamente, registra
+                    # (ambiente_tipo/local); o estabelecimento dentro
+                    # da região fica como pendência do produtor.
+                    est["pendencias"] = list(dict.fromkeys(
+                        (est.get("pendencias") or []) +
+                        ["estabelecimento dentro da região %s — "
+                         "confirmar o espaço do evento (produtor)"
+                         % est.get("local_regiao")]))
                     est["etapa"] = 6
                 # NÃO bloqueante — é perguntado uma só vez, junto com a
                 # próxima pergunta do fluxo. Se o cliente não responder, a
@@ -6479,9 +6745,10 @@ class Renata:
                                    (est.get("videos_enviados") or [])}
                     videos = [v for v in videos if v["id"] not in ja_enviados]
                     est["videos_enviados"] = videos
-                    msgs.append(MSG_VIDEOS)
-                    for v in videos:
-                        msgs.append("🎬 %s\n%s" % (v["descricao"], v["url"]))
+                    # V2.3.1 — frase da ocasião + link(s), sem rótulo
+                    # interno do catálogo (nome/data/categoria).
+                    if videos:
+                        msgs.append(msg_videos(est["tipo_evento"], videos))
                     # V2.2.4 — link do Instagram como complemento (marketing,
                     # 11/12/2026): depois dos vídeos, antes do resumo.
                     msgs.append(MSG_VIDEOS_COMPLEMENTO)
@@ -6493,7 +6760,11 @@ class Renata:
                 # e envia a mensagem de passagem; depois a automação
                 # suspende. V2.2.3: o NOVO LEAD sai do chat — a ficha
                 # interna completa fica só no sistema (est["ficha"]).
-                msgs.append(MSG_ENCAMINHAMENTO)
+                # V2.3.1 — handoff consolidado (parecer 12/12/2026):
+                # UMA única mensagem final = o resumo organizado, que
+                # já termina com a passagem ao Alex. Sem anunciar que
+                # vai encaminhar, encaminhar e explicar de novo quem
+                # assume (eram 3 mensagens redundantes). Depois, silêncio.
                 ficha_chat = gerar_resumo(est)
                 est["ficha_chat"] = ficha_chat
                 # V2.2.4 — VERIFICAÇÃO AUTOMÁTICA do resumo antes de gerar:
@@ -6505,7 +6776,6 @@ class Renata:
                 # verificação é um alarme de integridade, não um bloqueio.
                 est["resumo_verificacao"] = _verificar_resumo(est, ficha_chat)
                 msgs.append(ficha_chat)
-                msgs.append(msg_passagem(est.get("nome")))
                 est["status"] = "05"
                 est["etapa"] = 14
                 est["encaminhado_alex"] = True

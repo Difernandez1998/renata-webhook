@@ -9,10 +9,11 @@
   "port": 8793,
   "dry_run": true,
   "modo_teste": true,
-  "teste_allowlist": [],
+  "teste_allowlist": [
+    "55DDDNUMERO"
+  ],
   "estado_dir": "estado",
   "audio_dir": "audio",
   "log_dir": "logs",
-  "followup_intervalo_min": 10,
-  "teste_allowlist_nota": "SANITIZADO p/ GitHub: allowlist real vem da env var RENATA_TESTE_ALLOWLIST"
+  "followup_intervalo_min": 10
 }
