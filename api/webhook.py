@@ -86,6 +86,9 @@ PADRAO = {
     # mensagens consecutivas do cliente antes de processar (corrige a
     # pergunta duplicada de "forro e braga"+"brega"). 0 desliga.
     "agrupamento_segundos": 3,
+    # V2.3.4: teto acumulado do agrupamento — mensagens rápidas em
+    # sequência não seguram a resposta além de 10s.
+    "agrupamento_max_segundos": 10,
     # V2.3.3 — números administrativos (pessoal do Adilson), separados
     # da allowlist comercial. Fail closed: vazio = nenhum comando.
     "admin_numeros": [],
@@ -104,7 +107,7 @@ MSG_AUDIO_TEXTO = (
 LIMITE_TEXTO = 4096
 
 # Versão do webhook (exposta em /health, /metrics e /painel).
-VERSAO = "2.3.3-v2.3.3"
+VERSAO = "2.4.0-v2.4"
 
 # Páginas públicas exigidas pela Meta para publicar o app (Política de
 # Privacidade e Exclusão de Dados). Servidas pelo próprio webhook em
@@ -520,6 +523,7 @@ class Nucleo:
         # mensagens enviadas (resolver a mensagem citada, msg["context"]).
         self._buffers = {}
         self._timers = {}
+        self._buffer_inicio = {}  # V2.3.4: início da janela (teto 10s)
         self._buffer_lock = threading.Lock()
         self._enviadas = {}
         self._admin_citacoes = {}  # wamid do aviso -> codigo DF-###
@@ -727,8 +731,9 @@ class Nucleo:
 
     # -- agrupamento de mensagens (V2.3, P0) -------------------------------
     def _agrupar_texto(self, remetente, mid, texto, agora, citacao):
-        """Janela de 3s: mensagens consecutivas do mesmo cliente viram
-        UMA só antes de processar. Cada mensagem nova reinicia o timer."""
+        """V2.3.4 P0 (caso Samuel): janela reiniciável de 3s com teto
+        acumulado de 10s — mensagens consecutivas viram UMA só antes
+        de processar; processamento ordenado por conversa (lock)."""
         janela = float(self.cfg.get("agrupamento_segundos") or 0)
         if janela <= 0:
             resultado = self.renata.processar(
@@ -736,37 +741,76 @@ class Nucleo:
             self._enviar_resultado(remetente, resultado)
             self._contar_resultado(resultado)
             return
+        teto = float(self.cfg.get("agrupamento_max_segundos") or 10)
         with self._buffer_lock:
+            agora_mono = time.monotonic()
+            inicio = self._buffer_inicio.setdefault(remetente, agora_mono)
             self._buffers.setdefault(remetente, []).append(
                 {"mid": mid, "texto": texto, "agora": agora,
                  "citacao": citacao})
             antigo = self._timers.pop(remetente, None)
             if antigo is not None:
                 antigo.cancel()
-            timer = threading.Timer(janela, self._descarregar_buffer,
+            espera = min(janela, max(0.0, teto - (agora_mono - inicio)))
+            timer = threading.Timer(espera, self._descarregar_buffer,
                                     args=(remetente,))
             timer.daemon = True
             self._timers[remetente] = timer
             timer.start()
 
     def _descarregar_buffer(self, remetente):
-        with self._buffer_lock:
-            itens = self._buffers.pop(remetente, [])
-            self._timers.pop(remetente, None)
-        if not itens or self.renata is None:
-            return
-        texto = "\n".join(i["texto"] for i in itens)
-        citacao = None
-        for i in itens:
-            if i.get("citacao"):
-                citacao = i["citacao"]
+        # Lock da conversa ANTES de drenar: um timer que dispara
+        # durante a geração espera aqui e depois vê o buffer já
+        # consumido pela revalidação (sem processar 2x).
         lock = self._lock_contato(remetente)
         with lock:
-            resultado = self.renata.processar(
-                remetente, itens[-1]["mid"], texto,
-                agora=itens[-1]["agora"], citacao=citacao)
-            self._enviar_resultado(remetente, resultado)
-            self._contar_resultado(resultado)
+            with self._buffer_lock:
+                itens = self._buffers.pop(remetente, [])
+                self._timers.pop(remetente, None)
+                self._buffer_inicio.pop(remetente, None)
+            if not itens or self.renata is None:
+                return
+            # V2.3.4: reavaliação imediatamente antes do envio — se
+            # chegou mensagem nova DURANTE a geração, a resposta
+            # preparada pode estar obsoleta (pergunta já respondida):
+            # cancela e reprocessa consolidado. Controle humano tem
+            # prioridade sobre qualquer mensagem preparada.
+            for _tentativa in range(3):
+                texto = "\n".join(i["texto"] for i in itens)
+                citacao = None
+                for i in itens:
+                    if i.get("citacao"):
+                        citacao = i["citacao"]
+                resultado = self.renata.processar(
+                    remetente, itens[-1]["mid"], texto,
+                    agora=itens[-1]["agora"], citacao=citacao)
+                with self._buffer_lock:
+                    novos = self._buffers.pop(remetente, [])
+                    timer = self._timers.pop(remetente, None)
+                    self._buffer_inicio.pop(remetente, None)
+                if timer is not None:
+                    timer.cancel()
+                if novos and resultado.get("mensagens") \
+                        and _tentativa < 2:
+                    if self.renata.controle_humano_ativo(remetente):
+                        itens = novos  # humano assumiu: silêncio
+                        continue
+                    self.log.info(
+                        "Agrupamento: %d mensagem(ns) nova(s) durante "
+                        "a geração — resposta obsoleta cancelada e "
+                        "reprocessada consolidada.", len(novos))
+                    itens = itens + novos
+                    continue
+                if novos:
+                    # Esgotou revalidações: envia o atual e processa
+                    # os novos em seguida, na ordem da conversa.
+                    self._enviar_resultado(remetente, resultado)
+                    self._contar_resultado(resultado)
+                    itens = novos
+                    continue
+                self._enviar_resultado(remetente, resultado)
+                self._contar_resultado(resultado)
+                break
 
     # -- loop principal ------------------------------------------------------
     def _trabalhar(self):
@@ -806,6 +850,7 @@ class Nucleo:
                 # agrupamento) para esse contato.
                 with self._buffer_lock:
                     self._buffers.pop(destino, None)
+                    self._buffer_inicio.pop(destino, None)
                     timer = self._timers.pop(destino, None)
                 if timer is not None:
                     timer.cancel()
@@ -1139,6 +1184,38 @@ function alternarKill() {
     }
 
 
+CAMPOS_WEBHOOK_ACEITOS = ("messages", "smb_message_echoes")
+
+
+def extrair_eventos(payload, cfg, log):
+    """Extrai os eventos enfileiráveis de um payload da Meta.
+
+    A Meta entrega cada tipo de evento num `change` próprio, com
+    `field` distinto: mensagens de cliente em "messages" e ecos do
+    aplicativo (Coexistência) em "smb_message_echoes", com a lista em
+    value.smb_message_echoes. Descartar qualquer field != "messages"
+    joga os ecos fora antes da fila — foi o bug de 12/12/2026
+    (contador de ecos zerado com mensagens manuais enviadas).
+    Campos desconhecidos são logados (observabilidade), nunca
+    processados às cegas."""
+    eventos = []
+    for entry in payload.get("entry", []) or []:
+        for change in entry.get("changes", []) or []:
+            campo = change.get("field")
+            if campo not in CAMPOS_WEBHOOK_ACEITOS:
+                log.info("Change de webhook ignorado (field=%s).", campo)
+                continue
+            valor = change.get("value", {}) or {}
+            # Só é "assinatura válida" com app_secret configurado e
+            # HMAC conferido no handler.
+            valor["_assinatura_valida"] = bool(cfg.get("app_secret"))
+            if valor.get("statuses"):
+                log.info("Status de entrega recebido (%d) — só registro.",
+                         len(valor["statuses"]))
+            eventos.append(valor)
+    return eventos
+
+
 def criar_handler(nucleo, cfg, log):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -1223,19 +1300,8 @@ def criar_handler(nucleo, cfg, log):
                 return
             # Responde rápido (a Meta reenvia se demorar) e processa em fila.
             self._responder(200, "EVENT_RECEIVED")
-            for entry in payload.get("entry", []) or []:
-                for change in entry.get("changes", []) or []:
-                    if change.get("field") != "messages":
-                        continue
-                    valor = change.get("value", {}) or {}
-                    # V2.3.3: só é "assinatura válida" com app_secret
-                    # configurado e HMAC conferido acima.
-                    valor["_assinatura_valida"] = bool(
-                        cfg.get("app_secret"))
-                    if valor.get("statuses"):
-                        log.info("Status de entrega recebido (%d) — só registro.",
-                                 len(valor["statuses"]))
-                    nucleo.enfileirar(valor)
+            for valor in extrair_eventos(payload, cfg, log):
+                nucleo.enfileirar(valor)
 
     return Handler
 

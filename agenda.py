@@ -237,7 +237,7 @@ def consultar_agenda_google(data, calendar_id=None, http_session=None):
 # Avaliacao de disponibilidade (nunca confirma nem reserva)
 # ---------------------------------------------------------------------------
 def avaliar_disponibilidade(data, eventos, agenda_ok, horario=None,
-                            duracao_horas=None):
+                            duracao_horas=None, genero=None):
     """Avalia a data contra os eventos da agenda.
 
     Retorna dict {situacao, mensagem, eventos, conflito}. Nenhuma mensagem
@@ -245,13 +245,15 @@ def avaliar_disponibilidade(data, eventos, agenda_ok, horario=None,
     e sempre da producao (Alex/Adilson).
     """
     eventos = list(eventos or [])
+    voc = {"feminino": ", minha amiga",
+           "masculino": ", meu amigo"}.get(genero, "")
 
     if not agenda_ok:
         return {
             "situacao": AGENDA_INDISPONIVEL,
             "mensagem": (
-                "Anotado, meu amigo! 😊 Bora seguir com as infos do "
-                "evento?"),
+                "Anotado%s! 😊 Bora seguir com as infos do "
+                "evento?" % voc),
             "eventos": [],
             "conflito": None,
         }
@@ -280,8 +282,9 @@ def avaliar_disponibilidade(data, eventos, agenda_ok, horario=None,
         return {
             "situacao": POSSIVEL_CONFLITO_LOGISTICO,
             "mensagem": (
-                "Nessa data já temos um compromisso, meu amigo. Mas "
-                "dependendo do horário e do local, dá pra encaixar! 😊"),
+                "Nessa data já temos um compromisso%s. Mas "
+                "dependendo do horário e do local, dá pra encaixar! 😊"
+                % voc),
             "eventos": eventos,
             "conflito": desc,
         }
@@ -291,8 +294,8 @@ def avaliar_disponibilidade(data, eventos, agenda_ok, horario=None,
         return {
             "situacao": DADOS_INSUFICIENTES,
             "mensagem": (
-                "Me confirma a data, o horário e a duração, meu amigo? "
-                "A produção avalia certinho 😊"),
+                "Me confirma a data, o horário e a duração%s? "
+                "A produção avalia certinho 😊" % voc),
             "eventos": eventos,
             "conflito": None,
         }
@@ -337,8 +340,9 @@ def avaliar_disponibilidade(data, eventos, agenda_ok, horario=None,
         return {
             "situacao": HORARIO_OCUPADO,
             "mensagem": (
-                "Nesse horário já temos um compromisso, meu amigo. Pode "
-                "ser outro horário ou outra data? A produção avalia 😊"),
+                "Nesse horário já temos um compromisso%s. Pode "
+                "ser outro horário ou outra data? A produção avalia 😊"
+                % voc),
             "eventos": eventos,
             "conflito": desc,
         }
@@ -347,8 +351,8 @@ def avaliar_disponibilidade(data, eventos, agenda_ok, horario=None,
         return {
             "situacao": PENDENTE_PRODUCAO,
             "mensagem": (
-                "Nessa data o intervalo entre os shows fica apertado, "
-                "meu amigo. A produção avalia o encaixe — bora seguir? 😊"),
+                "Nessa data o intervalo entre os shows fica apertado%s. "
+                "A produção avalia o encaixe — bora seguir? 😊" % voc),
             "eventos": eventos,
             "conflito": desc,
         }

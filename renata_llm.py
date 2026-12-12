@@ -112,6 +112,12 @@ _CAMPOS_LLM = {
     # "de 2027" e "que ia burra, desisto"). Na mescla, intenção só entra
     # por OR (True vence; False nunca apaga o determinístico).
     "desiste", "pede_humano", "pergunta_preco",
+    # V2.3.3+ — gênero do cliente p/ vocativo ("minha amiga"/"meu
+    # amigo"): só com evidência textual (autodeclaração ou nome dito);
+    # sem evidência, o campo é omitido e o vocativo fica neutro.
+    "genero",
+    # V2.3.4 — ponto de referência geográfico separado do local.
+    "ponto_referencia",
 }
 
 _TIPOS_VALIDOS = {
@@ -197,7 +203,24 @@ SYSTEM_PROMPT = (
     "reclamação sem desistência NÃO é desiste; pede_humano=true "
     "quando pede para falar com uma pessoa/produtor; "
     "pergunta_preco=true quando pergunta valor/preço/orçamento "
-    "(nunca informe valores)."
+    "(nunca informe valores). Gênero do cliente: preencha "
+    "genero='feminino' ou 'masculino' SOMENTE com evidência textual "
+    "na mensagem — autodeclaração ('sou a noiva', 'sou o noivo', "
+    "'sou a Maria', 'obrigada', 'obrigado', 'tô animada') ou nome "
+    "claramente feminino/masculino dito pelo cliente; sem evidência, "
+    "omita genero (nunca adivinhe pelo assunto do evento). "
+    "Ponto de referência NÃO é local nem tipo de espaço: 'ao lado do "
+    "condomínio parque verde', 'em frente à igreja', 'próximo ao "
+    "shopping', 'atrás do mercado', 'na esquina da farmácia' vão em "
+    "ponto_referencia (texto como o cliente disse), nunca em local, "
+    "ambiente_tipo ou tipo_evento. Particularidade da ocasião é "
+    "preservada: 'vai ser 60 anos' é tipo_evento='aniversario' E "
+    "ocasiao_informada='Aniversário de 60 anos'. Intervalo dito pelo "
+    "cliente ('das 22h às 23h') é horario='22:00' + duracao='1 "
+    "hora(s)'; se depois ele disser uma duração incompatível com o "
+    "intervalo, proponha só a duracao nova — o código confirma com o "
+    "cliente antes de trocar o término. Todos os estilos citados "
+    "entram em estilos (forró E mpb = os dois)."
 )
 
 
@@ -228,6 +251,9 @@ def config_llm():
         # (shadow mode — interpreta sem modificar a conversa),
         # "controlada" (ativação controlada, só números autorizados) e
         # "homologacao" (homologação definitiva). Padrão: observacao.
+        # V2.4 — "condutora": a Luna conduz a conversa (decisão +
+        # mensagem estruturadas, código autoriza); só modo
+        # teste/allowlist. Rollback = voltar esta variável.
         "fase": _txt("RENATA_LLM_FASE", "observacao").lower(),
         # V2.2.4 — raciocínio do Luna ("none" ou "low" — testar os dois;
         # padrão "none"). Só é enviado para modelos de raciocínio.
@@ -240,6 +266,10 @@ def config_llm():
         # enviado para o endpoint da OpenAI.
         "json_schema": _txt(
             "RENATA_LLM_JSON_SCHEMA", "true").lower() == "true",
+        # V2.4 — Luna condutora: teto de tokens da decisão estruturada
+        # (maior que o da interpretação: decisão + mensagem).
+        "condutora_max_tokens": int(os.environ.get(
+            "RENATA_LLM_CONDUTORA_MAX_TOKENS", "700")),
     }
 
 
@@ -319,6 +349,11 @@ LLM_JSON_SCHEMA = {
                 "desiste": {"type": "boolean"},
                 "pede_humano": {"type": "boolean"},
                 "pergunta_preco": {"type": "boolean"},
+                # V2.3.3+ — gênero só com evidência textual; sem
+                # evidência, omitir (nunca adivinhar).
+                "genero": {"type": "string",
+                           "enum": ["feminino", "masculino"]},
+                "ponto_referencia": {"type": "string"},
             },
         },
     },
@@ -369,7 +404,8 @@ class OpenAICompatProvider:
     def __init__(self, config=None):
         self.config = config or config_llm()
 
-    def completar(self, system_prompt, user_prompt):
+    def completar(self, system_prompt, user_prompt, schema=None,
+                  max_tokens=None):
         url = self.config["base_url"].rstrip("/") + "/chat/completions"
         modelo = self.config["model"]
         raciocinio = _eh_modelo_raciocinio(modelo)
@@ -390,13 +426,13 @@ class OpenAICompatProvider:
             # temperature: 0 são rejeitados (HTTP 400). Usa-se
             # max_completion_tokens e reasoning_effort ("none" ou "low"
             # — testar os dois; padrão "none"). Sem temperature.
-            payload["max_completion_tokens"] = self.config["max_tokens"]
+            payload["max_completion_tokens"] = max_tokens or self.config["max_tokens"]
             effort = (self.config.get("reasoning_effort") or "none").lower()
             if effort not in ("none", "low", "medium", "high"):
                 effort = "none"
             payload["reasoning_effort"] = effort
         else:
-            payload["max_tokens"] = self.config["max_tokens"]
+            payload["max_tokens"] = max_tokens or self.config["max_tokens"]
             payload["temperature"] = 0
         if _eh_endpoint_openai(self.config["base_url"]):
             # V2.2.4 — configuração exigida pelo marketing: store: false
@@ -404,7 +440,7 @@ class OpenAICompatProvider:
             # estruturado.
             payload["store"] = bool(self.config.get("store", False))
             if self.config.get("json_schema", True):
-                payload["response_format"] = LLM_JSON_SCHEMA
+                payload["response_format"] = schema or LLM_JSON_SCHEMA
         resp = requests.post(
             url,
             headers={
@@ -428,8 +464,10 @@ class FakeProvider:
         self.erro = erro
         self.chamadas = []
 
-    def completar(self, system_prompt, user_prompt):
-        self.chamadas.append({"system": system_prompt, "user": user_prompt})
+    def completar(self, system_prompt, user_prompt, schema=None,
+                  max_tokens=None):
+        self.chamadas.append({"system": system_prompt, "user": user_prompt,
+                              "schema": schema, "max_tokens": max_tokens})
         if self.erro is not None:
             raise self.erro
         return self.resposta
@@ -496,6 +534,11 @@ def validar_proposta_llm(proposta):
                        "formacao_preferencia_solicitada"):
             if isinstance(valor, str) and valor.strip():
                 valido[campo] = valor.strip()
+        elif campo == "genero":
+            # V2.3.3+ — vocabulário fechado; a evidência textual é
+            # conferida na validação central (validar_central).
+            if valor in ("feminino", "masculino"):
+                valido[campo] = valor
         elif campo == "formacao_preferencia":
             # V2.2.4 — preferência de formação, sem presumir integrantes.
             if valor in ("compacta", "completa"):
@@ -772,8 +815,8 @@ def _suporte_textual(campo, valor, texto_atual, citacao, contexto=None):
         if re.search(r"\b(comec\w*|inicia\w*)\b", corpus) and \
                 re.search(r"\b(termin\w*|acab\w*)\b", corpus):
             return True
-        if re.search(r"\b(de|das|do)\s+\d{1,2}\b[^.!?]{0,30}"
-                     r"\b(ate|as|ao)\s+(\d{1,2}|meio dia|meia noite)\b",
+        if re.search(r"\b(de|das|do)\s+\d{1,2}h?\b[^.!?]{0,30}"
+                     r"\b(ate|as|ao)\s+(\d{1,2}h?|meio dia|meia noite)\b",
                      corpus):
             return True
         if m.group(1) not in set(re.findall(r"\d+", corpus)):
@@ -784,6 +827,11 @@ def _suporte_textual(campo, valor, texto_atual, citacao, contexto=None):
             re.fullmatch(r"[a-z]oras?", tok) and tok not in (
                 "agora", "embora")
             for tok in tokens)
+        # V2.3.4: "1h30"/"2h" colado também sustenta duração (caso
+        # Maycon — a barreira derrubava o "1h30" e o conflito com o
+        # intervalo nunca era perguntado).
+        if re.search(r"\b\d{1,2}h(?:\d{2})?\b", corpus):
+            return True
         return bool(tokens & {"hora", "horas", "h", "show", "duracao",
                               "horinhas", "horinha"}) \
             or _variante_hora \
@@ -868,6 +916,39 @@ def _data_passada_texto(texto):
         r"passada)\b", t))
 
 
+def _genero_evidencia_texto(genero, texto, citacao=""):
+    """Evidência textual mínima p/ o gênero proposto pelo Luna:
+    autodeclaração compatível ou nome dito com terminação inequívoca
+    compatível ("sou a Maria", "meu nome é Pedro"). O determinístico
+    (renata.py) tem a lista curada completa; aqui a barreira é
+    conservadora — na dúvida, rejeita e o vocativo fica neutro."""
+    corpus = _norm(texto) + " " + _norm(citacao)
+    if genero == "feminino":
+        if re.search(r"\bsou a (noiva|debutante|mae|mamae|responsavel|"
+                     r"organizadora|contratante|formanda|anfitria|dona|"
+                     r"proprietaria)\b|\bobrigada\b|"
+                     r"\b(estou|to|tou|fiquei|sou) (animada|"
+                     r"interessada|empolgada|preocupada|ansiosa|"
+                     r"curiosa|gravida|casada|solteira|noiva)\b",
+                     corpus):
+            return True
+        m = re.search(r"\b(?:sou a|meu nome e|me chamo) ([a-z]{3,})\b",
+                      corpus)
+        return bool(m and m.group(1).endswith("a"))
+    if genero == "masculino":
+        if re.search(r"\bsou o (noivo|pai|papai|responsavel|"
+                     r"organizador|contratante|formando|anfitriao|dono|"
+                     r"proprietario)\b|\bobrigado\b|"
+                     r"\b(estou|to|tou|fiquei|sou) (animado|"
+                     r"interessado|empolgado|preocupado|ansioso|"
+                     r"curioso|casado|solteiro|noivo)\b", corpus):
+            return True
+        m = re.search(r"\b(?:sou o|meu nome e|me chamo) ([a-z]{3,})\b",
+                      corpus)
+        return bool(m and m.group(1).endswith("o"))
+    return False
+
+
 def validar_central(proposta, texto, contexto=None, estado=None,
                     referencia=None):
     """Validação central da proposta do Luna (V2.3): evidência,
@@ -924,6 +1005,16 @@ def validar_central(proposta, texto, contexto=None, estado=None,
     elif proposta.get("intencao_contratacao_alta"):
         rejeitados["intencao_contratacao_alta"] = "sem_evidencia_textual"
         proposta.pop("intencao_contratacao_alta", None)
+    if proposta.get("genero"):
+        # V2.3.3+ — gênero nunca é adivinhado: só entra com evidência
+        # textual na mensagem/citação (autodeclaração ou nome dito que
+        # sustente o gênero proposto). Sem evidência, rejeita e o
+        # vocativo fica neutro.
+        if _genero_evidencia_texto(proposta["genero"], texto, citacao):
+            pass
+        else:
+            rejeitados["genero"] = "sem_evidencia_textual"
+            proposta.pop("genero", None)
     if proposta.get("data") and _data_passada_texto(texto):
         rejeitados["data"] = "referencia_passado"
         proposta.pop("data", None)
