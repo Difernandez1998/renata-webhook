@@ -61,6 +61,7 @@ import os
 import re
 import subprocess
 import threading
+import unicodedata
 from datetime import datetime, timedelta
 
 # RENATA V2.2.3 — adaptador de modelo de linguagem (renata_llm.py).
@@ -69,12 +70,14 @@ from datetime import datetime, timedelta
 try:
     from renata_llm import (config_llm, interpretar_llm, mesclar_llm,
                             interpretar_llm_auditado, validar_central,
-                            mesclar_prioridade)
+                            mesclar_prioridade,
+                            _suporte_textual as _suporte_textual_llm)
     _LLM_DISPONIVEL = True
 except ImportError:  # pragma: no cover - adaptador ausente
     _LLM_DISPONIVEL = False
     config_llm = interpretar_llm = mesclar_llm = None
     interpretar_llm_auditado = validar_central = mesclar_prioridade = None
+    _suporte_textual_llm = None
 
 # RENATA V2.2.5 — tolerância ortográfica nas unidades de tempo
 # (texto_utils.py, Damerau-Levenshtein): "2 goras" → "2 horas".
@@ -228,6 +231,23 @@ MSG_VIDEOS_COMPLEMENTO = (
 # mês ainda não foi confirmado. Pergunta só o que falta, reconhecendo a
 # parte já recebida (marketing: "Dia 14 agora de dezembro mesmo?").
 MSG_DATA_PARCIAL = "Dia %d agora de %s mesmo?"
+# V2.3.2 (parecer do marketing 12/12/2026, trava geográfica): nenhum
+# candidato do Maps compatível com a cidade/UF informados — pedir a
+# localização/endereço em vez de apresentar lugar de outro estado.
+# Endereço pendente é melhor que endereço errado.
+MSG_LOCAL_NAO_ENCONTRADO = (
+    "Não consegui localizar certinho por aqui. Tu consegue me mandar "
+    "a localização ou o endereço? 😊")
+# V2.3.2 — afirmação curta do cliente (resposta a confirmação de mês,
+# de local, etc.). Inclui as formas reais das conversas de 12/12/2026
+# ("isso", "sim sim") que a V2.3.1 não reconhecia e por isso a data
+# parcial nunca consolidava. É forma de confirmação, não gíria nova.
+_RE_AFIRMACAO_CURTA = re.compile(
+    r"^(sim( sim)?|isso( mesmo| ai| aí)?|é isso|e isso|exatamente|"
+    r"esse mesmo|essa mesma|é esse( mesmo)?|e esse( mesmo)?|"
+    r"é lá( mesmo| msm)?|e la( mesmo| msm)?|lá mesmo|la mesmo|"
+    r"aqui mesmo|pode ser|confirmo|correto|perfeito|aham|uhum)"
+    r"\s*[.!?]*$")
 # RENATA V2.2.4 — após "Eu ja falei" (o cliente já informou o dia e a
 # Renata perguntou de novo): reconhece o que foi dito e pede só o mês.
 MSG_DATA_JA_FALEI = "Verdade, tu falou dia %d! 😊 Só me confirma o mês?"
@@ -434,6 +454,13 @@ def _msg_desvio_preco(est):
     prefixo = _prefixo_preco(est)
     tipo = est.get("tipo_evento")
     if not est.get("data") and not est.get("data_indefinida"):
+        # V2.3.2 — dia já informado: o desvio pede só o mês que falta,
+        # nunca a data inteira de novo (abertura aproveita o dado).
+        _parcial = est.get("data_parcial") or {}
+        if _parcial.get("dia") and not _parcial.get("mes"):
+            _mes = _parcial.get("mes_sugerido") or datetime.now().month
+            return (prefixo + MSG_DATA_PARCIAL
+                    % (_parcial["dia"], _nome_mes(_mes))), "data"
         rotulo = {"aniversario": "do aniversário",
                   "casamento": "do casamento"}.get(tipo, "do evento")
         return (prefixo + "Me conta uma coisinha%s, qual seria a data %s?"
@@ -813,6 +840,21 @@ def _normalizar(texto):
     return (texto or "").lower()
 
 
+def _norm_geo(texto):
+    """Minúsculas sem acento/pontuação — comparação geográfica
+    (cidade informada × cidade do candidato do Maps, V2.3.2)."""
+    sem = "".join(
+        c for c in unicodedata.normalize("NFD", (texto or "").lower())
+        if unicodedata.category(c) != "Mn")
+    return " ".join(re.sub(r"[^a-z0-9 ]", " ", sem).split())
+
+
+def _afirmacao_curta(texto):
+    """True quando a mensagem inteira é uma afirmação curta
+    ("isso", "sim sim", "é lá mesmo") — confirmação sem dado novo."""
+    return bool(_RE_AFIRMACAO_CURTA.match(_normalizar(texto).strip()))
+
+
 # RENATA V2.1 — bairros conhecidos (Recife e região metropolitana): "em Boa
 # Viagem" é bairro, não cidade. A lista é só um desempate para o "em X" —
 # nomes fora dela continuam virando cidade.
@@ -1047,6 +1089,12 @@ def _extrair_tempo(t, pergunta=None):
     m = re.search(
         r"\b(?:das\s+|de\s+)?(\d{1,2})\s*h?(?:\s*(\d{2}))?\s*"
         r"(?:às|ás|as)\s+(\d{1,2})\s*h?(?:\s*(\d{2}))?\b", t)
+    # V2.3.2 — "20/12 as 20h" é DATA + horário, não intervalo 12h→20h
+    # (o "12" é o mês): se o número inicial vem depois de "/" ou de
+    # "dia ", não é intervalo.
+    if m and (t[max(0, m.start() - 1):m.start()] == "/"
+              or re.search(r"\bdia\s*$", t[:m.start()])):
+        m = None
     if m:
         h1, min1, h2, min2 = (int(m.group(1)),
                               int(m.group(2)) if m.group(2) else 0,
@@ -1154,6 +1202,35 @@ def _extrair_tempo(t, pergunta=None):
                     out["horario_aproximado"] = True
                 return out
             out["tempo_ambiguo"] = {"valor": n + 0.5, "unidade": "h"}
+            return out
+
+    # -- 1d. início + término ditos ("começar umas 8 e terminar umas
+    # 10", caso real 12/12/2026): duração CALCULADA deterministicamente
+    # (parecer do marketing: código calcula, não repergunta). Término
+    # menor que o início = dia seguinte (delta módulo 24h).
+    m = re.search(
+        r"\b(?:começ\w*|comec\w*|inicia\w*|início|inicio)\b[^.!?]{0,25}?"
+        r"\b(?:umas?\s+|às\s+|as\s+)?(\d{1,2})\s*h?(?:\s*(\d{2}))?\b"
+        r"[^.!?]{0,25}?"
+        r"\b(?:termin\w*|acab\w*|encerra\w*|vai até|vai ate|até|ate)\b"
+        r"[^.!?]{0,15}?"
+        r"\b(?:umas?\s+|às\s+|as\s+)?(\d{1,2})\s*h?(?:\s*(\d{2}))?\b", t)
+    if m and "horario" not in out:
+        h1, min1 = int(m.group(1)), int(m.group(2) or 0)
+        h2, min2 = int(m.group(3)), int(m.group(4) or 0)
+        if 0 <= h1 <= 23 and 0 <= h2 <= 23:
+            v1, ap1 = _hora_bare(h1)
+            v2, ap2 = _hora_bare(h2)
+            out["horario"] = "%s:%02d" % (v1[:2], min1)
+            if ap1 or ap2 or "umas" in m.group(0):
+                out["horario_aproximado"] = True
+            delta_min = ((int(v2[:2]) * 60 + min2)
+                         - (int(v1[:2]) * 60 + min1)) % (24 * 60)
+            if 60 <= delta_min <= 3 * 60:
+                out["duracao"] = _fmt_duracao_horas(delta_min / 60.0)
+            elif 3 * 60 < delta_min <= 12 * 60:
+                out["duracao_acima"] = "%s horas" % (
+                    str(delta_min / 60.0).replace(".0", ""))
             return out
 
     # -- 2. horário explícito: "HH:MM", "às Xh", "às X horas".
@@ -1917,6 +1994,14 @@ def extrair(texto, referencia=None, pergunta=None, pergunta_parceiro=None):
         # "até 35 pessoas" / "no máximo 35 pessoas" = teto, não confirmado.
         if re.search(r"\b(m[aá]ximo|at[eé])\b", t[:m.start()]):
             out["publico_maximo"] = True
+    # V2.3.2 — anti-invenção (parecer do marketing 12/12/2026): número
+    # só vira público com evidência semântica de pessoas/convidados na
+    # mensagem, ou como resposta à pergunta de público. "terminar umas
+    # 10" é término, nunca "cerca de 10 pessoas" (caso real 12/12: a
+    # camada era este fallback — "umas N" pelado virava público).
+    _evidencia_publico = bool(re.search(
+        r"\b(pessoas|convidados|gente|público|publico|galera)\b", t)) \
+        or pergunta == "publico" or pergunta_parceiro == "publico"
     # V2.2.3 — "no máximo 35" / "máximo de 35" / "até 35" = teto,
     # não público confirmado (distinguir máximo de confirmado).
     if "publico" not in out:
@@ -1925,14 +2010,19 @@ def extrair(texto, referencia=None, pergunta=None, pergunta_parceiro=None):
         if not m:
             m = re.search(
                 r"\bat[eé]\s+(\d{1,3})\b(?!\s*horas?\b)", t)
+        # Ressalva do marketing 12/12/2026 (fallback conservador): o
+        # fallback NÃO grava com permissão maior que o Luna — teto sem
+        # evidência de pessoas/pergunta de público não vira público em
+        # nenhuma hipótese ("no máximo 35" respondendo repertório não
+        # é público; a exceção antiga ">23 não pode ser horário" caiu).
+        if m and not _evidencia_publico:
+            m = None
         if m:
             out["publico"] = int(m.group(1))
             out["publico_maximo"] = True
-    # RENATA V2.1 — linguagem informal: "umas 100" (sem "pessoas") também é
-    # público APROXIMADO. Não confundir com horário ("umas 8 da noite") nem
-    # com duração ("umas 2 horas") nem com "umas 17 e meia": esses já foram
-    # resolvidos acima.
-    if "publico" not in out:
+    # "umas 100 pessoas" já caiu no bloco com evidência acima; "umas N"
+    # pelado NÃO é público sem evidência (pode ser horário/término).
+    if "publico" not in out and _evidencia_publico:
         m = re.search(
             r"\bumas?\s+(\d{2,3})\b"
             r"(?!\s*(?:horas?\b|h\b|e\s+meia\b|da noite|de noite|à noite|da tarde|"
@@ -2030,6 +2120,7 @@ def extrair(texto, referencia=None, pergunta=None, pergunta_parceiro=None):
     elif _ctx_formacao and re.search(
             r"^\s*(a\s+)?(mais\s+)?enxut[ao]\s*[.!?]*$|"
             r"\bforma[çc][ãa]o\s+(mais\s+)?(enxut[ao]|menor|reduzida)\b|"
+            r"\bmenos\s+integrantes\b|\bmenor\s+(número|numero)\s+de\s+integrantes\b|"
             r"\b(mais\s+)?enxut[ao]\s+mesmo\b", t):
         out["formacao_preferencia"] = "compacta"
     elif _ctx_formacao and re.search(
@@ -2436,6 +2527,9 @@ def extrair(texto, referencia=None, pergunta=None, pergunta_parceiro=None):
                             for w in palavras_limpo) \
                 and palavras_limpo[0] not in ("festa", "show", "evento",
                                               "casa") \
+                and not palavras_limpo[0][0].isdigit() \
+                and not re.search(r"\b(hora|horas|horinha|horinhas|"
+                                  r"minutos?)\b", limpo) \
                 and not re.search(r"\b(aqui mesmo|aqui|nesse local|"
                                   r"nesse lugar|no local|em casa|na casa|"
                                   r"lá|la|isso|esse|essa|isto|este|esta)\b",
@@ -2897,20 +2991,31 @@ def gerar_resumo(estado, oportunidade=None):
         # V2.2.4 — região sem estabelecimento: o local fica a confirmar
         # (o estabelecimento dentro da região); a cidade NÃO vira local.
         secao.append("Local: A confirmar")
+    # V2.3.2 — UF do resumo vem do estado validado (candidato
+    # confirmado), nunca misturar endereço de um estado com região de
+    # outro. Sem UF validada, mantém o padrão regional PE.
+    _uf_resumo = (eff.get("uf") or "PE").upper()
     if regiao:
         # V2.2.4 — "Região: Muro Alto, Ipojuca – PE" (marketing): a linha
         # de região substitui a linha de cidade (evita duplicar Ipojuca).
-        secao.append("Região: %s, %s – PE" % (
-            regiao, eff.get("cidade") or ""))
+        secao.append("Região: %s, %s – %s" % (
+            regiao, eff.get("cidade") or "", _uf_resumo))
     elif eff.get("cidade"):
-        secao.append("Cidade: %s – PE" % eff["cidade"])
+        secao.append("Cidade: %s – %s" % (eff["cidade"], _uf_resumo))
     if eff.get("bairro"):
         secao.append("Bairro: %s" % eff["bairro"])
     # V2.2.4 — o endereço só aparece quando há estabelecimento (ou quando
     # não há região): no caso de região, o endereço da praia fica
     # preservado no estado/ficha interna, não no resumo do cliente.
-    if eff.get("endereco") and (local or not regiao):
-        secao.append("Endereço: %s" % eff["endereco"])
+    # V2.3.2 — endereço com UF divergente da cidade/região do resumo
+    # nunca aparece (integridade: pendente é melhor que errado).
+    _endereco = eff.get("endereco") or ""
+    _m_uf_end = re.search(r"(?:,|-)\s*([A-Z]{2})\b", _endereco)
+    _endereco_divergente = bool(
+        _m_uf_end and _m_uf_end.group(1) != _uf_resumo
+        and not eff.get("local_validado"))
+    if _endereco and (local or not regiao) and not _endereco_divergente:
+        secao.append("Endereço: %s" % _endereco)
     if eff.get("ambiente"):
         secao.append("Ambiente: %s" % (
             "Fechado" if eff["ambiente"] == "fechado" else "Aberto"))
@@ -2972,6 +3077,14 @@ def gerar_resumo(estado, oportunidade=None):
     if eff.get("estilos"):
         secao.append("Repertório: %s" % ", ".join(
             ESTILOS_ROTULO.get(e, e) for e in eff["estilos"]))
+    elif ce.get("estilos") in ("PENDENTE_HUMANO", "INDEFINIDO_PELO_CLIENTE",
+                               "A_DEFINIR") \
+            or any("estilos" in p for p in (eff.get("pendencias") or [])) \
+            or (eff.get("perguntas_repetidas") or {}).get("estilos", 0) > 0:
+        # V2.3.2 (parecer do marketing 12/12/2026): estilos perguntados
+        # e sem resposta nunca somem silenciosamente do resumo — vira
+        # pendência visível pro Alex, sem bloquear o handoff.
+        secao.append("Repertório: A definir com o Alex")
     if secao:
         linhas.append("")
         linhas.append("🎶 Sobre o show:")
@@ -3237,14 +3350,20 @@ _PENDENCIAS_POR_CAMPO = {
                 "público estimado — a definir"],
     "integrantes": ["formação — aguardando definição",
                     "formação — a definir"],
-    "data": ["data — aguardando definição", "data — a definir"],
-    "local": ["local — aguardando definição", "local — a definir"],
+    "data": ["data — aguardando definição", "data — a definir",
+             "data do evento — aguardando definição",
+             "data do evento — a definir"],
+    "local": ["local — aguardando definição", "local — a definir",
+              "local do evento — aguardando definição",
+              "local do evento — a definir"],
     "cidade": ["cidade/bairro — aguardando definição",
                "cidade/bairro — a definir"],
     "bairro": ["cidade/bairro — aguardando definição",
                "cidade/bairro — a definir"],
     "endereco": ["endereço — aguardando definição",
-                 "endereço — a definir"],
+                 "endereço — a definir",
+                 "endereço completo — aguardando definição",
+                 "endereço completo — a definir"],
     "estilos": ["estilos musicais — aguardando definição",
                 "estilos musicais — a definir"],
     "ambiente": ["ambiente — aguardando definição",
@@ -3425,6 +3544,17 @@ def _verificar_resumo(estado, resumo):
             for estilo in eff["estilos"]:
                 if _normalizar(estilo) not in texto:
                     problemas.append("estilo %s ausente do resumo" % estilo)
+    elif (eff.get("campo_estado") or {}).get("estilos") in (
+            "PENDENTE_HUMANO", "INDEFINIDO_PELO_CLIENTE", "A_DEFINIR"):
+        # V2.3.2 — estilos pendentes precisam aparecer como pendência
+        # visível, nunca omitidos silenciosamente.
+        if "repertório: a definir com o alex" not in texto:
+            problemas.append("estilos pendentes omitidos do resumo")
+    # V2.3.2 — público no resumo só com origem registrada (campo
+    # confirmado/aproximado); número sem origem é invenção.
+    if eff.get("publico") is not None and (eff.get("campo_estado") or {}).get(
+            "publico") in (None, "NAO_INFORMADO"):
+        problemas.append("público sem origem registrada no resumo")
     # Nada interno, nunca valores.
     for proibido in ("lead", "pendência", "pendencia", "aguarando",
                      "confirmado", "nao_informado", "disponibilidade",
@@ -4538,6 +4668,15 @@ class Renata:
         }
         if _respondido.get(campo):
             return False, None
+        # V2.3.2 — decisão única de perguntas por turno (parecer do
+        # marketing 12/12/2026): campo já perguntado NESTE turno
+        # (sozinho ou como parceiro da combinada) não é perguntado de
+        # novo no mesmo turno — combinada horário+duração nunca é
+        # seguida de "que horas começa?" antes da resposta.
+        if est.get("turno", 0) > 0 \
+                and est.get("ultima_pergunta_turno") == est.get("turno", 0) \
+                and campo in (est.get("perguntas_combinadas") or []):
+            return False, None
         est["ultima_pergunta"] = campo
         cont = (est.get("perguntas_repetidas") or {}).get(campo, 0)
         # V2.2.4 — conteúdo explicativo já apresentado NÃO se repete: a
@@ -4563,6 +4702,15 @@ class Renata:
             est["ultima_pergunta_turno"] = est.get("turno", 0)
             return True, (msg_reformulada if msg_reformulada is not None
                           else msg_normal)
+        # V2.3.2 — data parcial: o trio da abertura + a confirmação do
+        # mês consomem o anti-loop antes de o cliente responder o mês
+        # (ele pode responder local/cidade no meio). Uma confirmação
+        # leve extra do mês é permitida; depois, pendência humana.
+        if campo == "data" and (est.get("data_parcial") or {}).get("dia") \
+                and not est.get("data_mes_reperguntado"):
+            est["data_mes_reperguntado"] = True
+            est["ultima_pergunta_turno"] = est.get("turno", 0)
+            return True, msg_normal
         self._marcar_pendente_humano(est, campo)
         return False, None
 
@@ -4611,9 +4759,21 @@ class Renata:
             _registrar(["data", "local", "horario"])
             return ("Me fala a data, local e horário do evento, "
                     "por gentileza? 😊")
+        # V2.3.2 — dia já informado: a combinada confirma só o mês
+        # ("E dia 31 é agora de dezembro mesmo?"), nunca repergunta a
+        # data do zero ignorando o componente já dado.
+        _parcial = est.get("data_parcial") or {}
+        if _parcial.get("dia") and not _parcial.get("mes") \
+                and not est.get("data"):
+            _mes = _parcial.get("mes_sugerido") or datetime.now().month
+            _confirma_mes = ("E dia %d é agora de %s mesmo?"
+                             % (_parcial["dia"], _nome_mes(_mes)))
+            est["data_mes_perguntado_turno"] = est.get("turno", 0)
+        else:
+            _confirma_mes = "E a data, meu amigo?"
         pares = {
-            "data": ("tipo_evento", MSG_TIPO + "\n\nE a data, meu amigo?"),
-            "tipo_evento": ("data", msg + "\n\nE a data, meu amigo?"),
+            "data": ("tipo_evento", MSG_TIPO + "\n\n" + _confirma_mes),
+            "tipo_evento": ("data", msg + "\n\n" + _confirma_mes),
             "local": ("cidade_bairro",
                       "Qual o nome do local do evento? E em qual "
                       "cidade e bairro ele fica?"),
@@ -4713,7 +4873,10 @@ class Renata:
         if bairro:
             partes.append(bairro)
         if cidade:
-            partes.append(cidade)
+            # V2.3.2 — verificação 1 (antes da busca): cidade + UF
+            # conhecidas entram na consulta.
+            uf_ref = (est or {}).get("uf") if est is not None else None
+            partes.append("%s, %s" % (cidade, uf_ref) if uf_ref else cidade)
         elif est is not None:
             # V2.2.4 — busca sem contexto geográfico: preferir a região
             # usual (Recife) como PREFERÊNCIA inicial, nunca como
@@ -4768,16 +4931,63 @@ class Renata:
                 "endereco": resultados[0].get("endereco"),
                 "cidade": resultados[0].get("cidade"),
                 "bairro": resultados[0].get("bairro"),
+                "uf": resultados[0].get("uf"),
                 "n_resultados": len(resultados)}
             if est is not None:
                 _registrar_places(est, registro)
             return None, registro
+        # V2.3.2 — trava geográfica (verificações 2 e 3 do parecer do
+        # marketing 12/12/2026): candidato cuja cidade diverge da
+        # informada pelo cliente NÃO é apresentado como confirmação
+        # simples (caso real: Muro Alto Eventos em Quatro Barras-PR
+        # para cliente de Ipojuca-PE). Tenta os próximos resultados;
+        # sem nenhum compatível, nenhum candidato — o fluxo pede a
+        # localização/endereço ou deixa pendente pro Alex (pendente é
+        # melhor que errado). Município vizinho só com esclarecimento:
+        # aqui ele é tratado como divergente e nunca gravado direto.
+        if cidade_ref:
+            # Ressalva do marketing 12/12/2026 (municípios vizinhos ×
+            # divergência grosseira): além da cidade, a UF do
+            # candidato precisa bater com a UF esperada (a já validada
+            # no estado ou PE, região de atuação da banda). Cidade
+            # homônima em outro estado ("Santa Cruz" RN p/ cliente
+            # PE) e candidato sem cidade mas com UF divergente são
+            # divergência grosseira — rejeitados. Município vizinho
+            # da RMR (Olinda p/ cliente do Recife) cai em
+            # cidade_divergente: esclarecimento, nunca gravação
+            # automática.
+            uf_esperada = ((est or {}).get("uf") or "PE").upper() \
+                if est is not None else "PE"
+            compativeis = []
+            for r in filtrados:
+                cid_cand = _norm_geo(r.get("cidade") or "")
+                uf_cand = (r.get("uf") or "").upper()
+                if uf_cand and uf_cand != uf_esperada:
+                    continue
+                if not cid_cand or cid_cand == _norm_geo(cidade) \
+                        or cid_cand in _norm_geo(cidade) \
+                        or _norm_geo(cidade) in cid_cand:
+                    compativeis.append(r)
+            if not compativeis:
+                registro["motivo_sem_pesquisa"] = "cidade_divergente"
+                registro["resultado"] = {
+                    "nome": filtrados[0].get("nome"),
+                    "endereco": filtrados[0].get("endereco"),
+                    "cidade": filtrados[0].get("cidade"),
+                    "bairro": filtrados[0].get("bairro"),
+                    "uf": filtrados[0].get("uf"),
+                    "n_resultados": len(resultados)}
+                if est is not None:
+                    _registrar_places(est, registro)
+                return None, registro
+            filtrados = compativeis
         primeiro = dict(filtrados[0])
         primeiro["_geracao"] = (est.get("local_busca_geracao", 0)
                                 if est is not None else 0)
         registro["resultado"] = {
             "nome": primeiro.get("nome"), "endereco": primeiro.get("endereco"),
             "cidade": primeiro.get("cidade"), "bairro": primeiro.get("bairro"),
+            "uf": primeiro.get("uf"),
             "n_resultados": len(resultados)}
         if est is not None:
             _registrar_places(est, registro)
@@ -4937,6 +5147,27 @@ class Renata:
                        pergunta=est.get("ultima_pergunta"),
                        pergunta_parceiro=est.get(
                            "ultima_pergunta_parceiro"))
+
+        # Ressalva do marketing 12/12/2026 (fallback conservador): com
+        # o Luna indisponível, o determinístico conduz — mas os campos
+        # numéricos sensíveis passam pela MESMA barreira de evidência
+        # da validação central. O fallback nunca grava com permissão
+        # maior que o Luna (ex.: "no máximo 35" sem evidência de
+        # pessoas não vira público em nenhuma das duas camadas).
+        if _suporte_textual_llm is not None:
+            _ctx_evidencia = {
+                "ultima_pergunta": est.get("ultima_pergunta"),
+                "perguntas_combinadas": est.get("perguntas_combinadas"),
+            }
+            for _campo_num in ("publico", "integrantes", "duracao"):
+                if info.get(_campo_num) is not None and \
+                        not _suporte_textual_llm(
+                            _campo_num, info[_campo_num], texto, "",
+                            contexto=_ctx_evidencia):
+                    info.pop(_campo_num, None)
+                    if _campo_num == "publico":
+                        info.pop("publico_aproximado", None)
+                        info.pop("publico_maximo", None)
 
         # RENATA V2.2.4 — modelo de linguagem, FASES do marketing
         # (11/12/2026): Fase 1 "observacao" (shadow mode — o modelo
@@ -5621,8 +5852,30 @@ class Renata:
         # e pergunta só o que falta; quando dia + mês se juntam, vira
         # data definitiva (com rolagem para o próximo ano se já passou).
         if info.get("data_parcial"):
+            # V2.3.2 — correção de componente: cliente corrige o DIA de
+            # uma data já consolidada ("na verdade dia 21"): a data e a
+            # consulta anterior da agenda perdem a validade; o dia novo
+            # fica parcial (mês a confirmar, sugerido = mês anterior).
+            _dia_novo = info["data_parcial"].get("dia")
+            if est.get("data") and _dia_novo \
+                    and _dia_novo != int(est["data"][:2]) \
+                    and re.search(r"na verdade|não é|nao é|corrigindo|"
+                                  r"mudei|troquei|mudou|agora é|"
+                                  r"o certo é", _normalizar(texto)):
+                _mes_antigo = int(est["data"][3:5])
+                est["data"] = None
+                est["situacao_agenda"] = None
+                est["conflito"] = None
+                est["agenda_preliminar"] = None
+                est["agenda_intervalo"] = None
+                est["agenda_deferida"] = False
+                est["pendencias"] = [p for p in (est.get("pendencias") or [])
+                                     if "conflito de data" not in p]
+                est["etapa"] = min(est.get("etapa", 3), 3)
+                info["data_parcial"].setdefault("mes_sugerido", _mes_antigo)
             parcial = dict(est.get("data_parcial") or {})
             parcial.update(info["data_parcial"])
+            parcial.setdefault("mes_sugerido", agora.month)
             if parcial.get("dia") and parcial.get("mes"):
                 try:
                     d = datetime(agora.year, parcial["mes"], parcial["dia"])
@@ -5634,6 +5887,9 @@ class Renata:
                     _set_campo_estado(est, "data", "CONFIRMADO")
                     est.setdefault("perguntas_repetidas", {})["data"] = 0
                     _limpar_pendencias_campo(est, "data")
+                    if est.get("etapa", 3) > 4 \
+                            and est.get("situacao_agenda") is None:
+                        est["agenda_deferida"] = True
                 except ValueError:
                     est["data_parcial"] = parcial
             else:
@@ -5642,23 +5898,50 @@ class Renata:
         # V2.2.4 — confirmação do mês sugerido: "sim"/"isso mesmo" como
         # resposta à pergunta da data parcial ("Dia 14 agora de dezembro
         # mesmo?") confirma o mês corrente.
+        # V2.3.2 — as formas reais "isso" e "sim sim" (12/12/2026) não
+        # casavam com a lista antiga e a data nunca consolidava (resumo
+        # "mês a confirmar" após confirmação). Agora: afirmação curta +
+        # dia parcial pendente + pergunta de data recente (sozinha ou
+        # na combinada) consolida dia+mês+ano. Candidato do Maps
+        # pendente tem prioridade (a afirmação é dele, não do mês).
+        _combinadas_data = est.get("perguntas_combinadas") or []
         if (not est.get("data") and (est.get("data_parcial") or {}).get("dia")
                 and not (est.get("data_parcial") or {}).get("mes")
-                and est.get("ultima_pergunta") == "data"
-                and re.search(r"^(sim|isso mesmo|exatamente|isso aí|"
-                              r"isso ai|é isso|e isso|pode ser)\s*[.!?]*$",
-                              _normalizar(texto))):
+                and not est.get("local_candidato")
+                and (est.get("ultima_pergunta") == "data"
+                     or "data" in _combinadas_data
+                     or (est.get("data_mes_perguntado_turno") is not None
+                         and est["data_mes_perguntado_turno"]
+                         >= est.get("turno", 0) - 2
+                         and est.get("ultima_pergunta") in (
+                             "horario", "duracao", "local",
+                             "cidade_bairro", None)))
+                and _afirmacao_curta(texto)):
             dia = est["data_parcial"]["dia"]
+            mes = (est["data_parcial"].get("mes_sugerido")
+                   or agora.month)
             try:
-                d = datetime(agora.year, agora.month, dia)
-                if d < agora:
-                    d = datetime(agora.year + 1, agora.month, dia)
+                ano = agora.year + (1 if mes < agora.month else 0)
+                d = datetime(ano, mes, dia)
+                if d.date() < agora.date() and mes == agora.month:
+                    # Dia já passou neste mês e o cliente confirmou o
+                    # mês corrente: mantém o mês confirmado no próximo
+                    # ano só se não houver leitura melhor — nunca
+                    # inventa outro mês sem o cliente dizer.
+                    d = datetime(ano + 1, mes, dia)
                 est["data"] = d.strftime("%d/%m/%Y")
                 est["data_parcial"] = None
                 _set_campo_estado(est, "data", "CONFIRMADO")
                 est.setdefault("perguntas_repetidas", {})["data"] = 0
                 _limpar_pendencias_campo(est, "data")
-                est["ultima_pergunta"] = None
+                if est.get("ultima_pergunta") == "data":
+                    est["ultima_pergunta"] = None
+                # Agenda só após consolidar (parecer 12/12): se a etapa
+                # da agenda já passou, a consulta deferida roda na
+                # etapa 9 / antes do resumo, com a data completa.
+                if est.get("etapa", 3) > 4 \
+                        and est.get("situacao_agenda") is None:
+                    est["agenda_deferida"] = True
             except ValueError:
                 pass
         # V2.2.4 — período do dia: registrado da menção explícita; um
@@ -5858,6 +6141,9 @@ class Renata:
                 # Confirmação ou rejeição decidida: o candidato sai da
                 # mesa (os ramos abaixo aplicam o resultado).
                 est["local_candidato"] = None
+                # V2.3.2 — a afirmação deste turno resolveu o local:
+                # o fluxo segue para a próxima pergunta (não silencia).
+                est["_confirmou_local_turno"] = est.get("turno", 0)
             if resp == "sim" and _normalizar(cand.get("nome", "")) == \
                     _normalizar(est.get("cidade") or ""):
                 # O candidato É a cidade: rejeita como estabelecimento.
@@ -5867,6 +6153,36 @@ class Renata:
                     (est.get("pendencias") or []) +
                     ["estabelecimento — confirmar o espaço do evento "
                      "(produtor)"]))
+            if resp == "sim" and est.get("cidade") and (
+                    (cand.get("cidade")
+                     and _norm_geo(cand["cidade"])
+                     != _norm_geo(est["cidade"])
+                     and _norm_geo(cand["cidade"])
+                     not in _norm_geo(est["cidade"])
+                     and _norm_geo(est["cidade"])
+                     not in _norm_geo(cand["cidade"]))
+                    # Ressalva 12/12/2026: UF divergente também é
+                    # divergência grosseira, mesmo com cidade homônima
+                    # ou candidato sem cidade ("Santa Cruz" RN).
+                    or ((cand.get("uf") or "").upper()
+                        and (cand.get("uf") or "").upper()
+                        != (est.get("uf") or "PE").upper())):
+                # V2.3.2 — verificação 4 (antes de gravar): candidato
+                # geograficamente incompatível com a cidade informada
+                # nunca é gravado, mesmo com "sim" (o cliente pode ter
+                # confirmado sem perceber o estado). Endereço pendente
+                # pro Alex é melhor que endereço errado.
+                resp = "nao"
+                est["pendencias"] = list(dict.fromkeys(
+                    (est.get("pendencias") or []) +
+                    ["estabelecimento — confirmar o espaço do evento "
+                     "(produtor)",
+                     "endereço do local — pendente (produtor)"]))
+                est["observacoes"] = ((est.get("observacoes") or "") +
+                    " Candidato do Maps em %s/%s rejeitado por divergir "
+                    "da cidade informada (%s) — não gravado."
+                    % (cand.get("cidade"), cand.get("uf") or "?",
+                       est.get("cidade"))).strip()
             if resp == "sim" and _eh_resultado_regiao(cand, est):
                 # Região confirmada: registra região + cidade/bairro/
                 # endereço, mas o LOCAL fica a confirmar. O nome extraído
@@ -5881,6 +6197,8 @@ class Renata:
                     est["cidade"] = cand["cidade"]
                     _set_campo_estado(est, "cidade", "CONFIRMADO")
                     est.setdefault("perguntas_repetidas", {})["cidade_bairro"] = 0
+                if cand.get("uf"):
+                    est["uf"] = cand["uf"]
                 if cand.get("bairro"):
                     est["bairro"] = cand["bairro"]
                     _set_campo_estado(est, "bairro", "CONFIRMADO")
@@ -5907,6 +6225,8 @@ class Renata:
                     est["cidade"] = cand["cidade"]
                     _set_campo_estado(est, "cidade", "CONFIRMADO")
                     est.setdefault("perguntas_repetidas", {})["cidade_bairro"] = 0
+                if cand.get("uf"):
+                    est["uf"] = cand["uf"]
                 if cand.get("bairro"):
                     est["bairro"] = cand["bairro"]
                     _set_campo_estado(est, "bairro", "CONFIRMADO")
@@ -6135,7 +6455,11 @@ class Renata:
                 and (est.get("data_parcial") or {}).get("dia") \
                 and _campo_pendente(est, "data"):
             dia = est["data_parcial"]["dia"]
+            est["data_parcial"].setdefault("mes_sugerido", agora.month)
             est["ultima_pergunta"] = "data"
+            est["perguntas_combinadas"] = ["data"]
+            est["ultima_pergunta_turno"] = est.get("turno", 0)
+            est["data_mes_perguntado_turno"] = est.get("turno", 0)
             self.salvar()
             return {"acao": "confirmar_mes",
                     "mensagens": [MSG_DATA_JA_FALEI % dia],
@@ -6159,6 +6483,8 @@ class Renata:
             desvio, campo_desvio = _msg_desvio_preco(est)
             if desvio is not None:
                 est["desvio_preco_enviado"] = True
+                if campo_desvio == "data" and (est.get("data_parcial") or {}).get("dia"):
+                    est["data_mes_perguntado_turno"] = est.get("turno", 0)
                 if campo_desvio:
                     pr = est.setdefault("perguntas_repetidas", {})
                     pr[campo_desvio] = pr.get(campo_desvio, 0) + 1
@@ -6307,6 +6633,28 @@ class Renata:
         # em silêncio (foi a pergunta de local duplicada do teste ao
         # vivo). Resposta vaga/"não sei"/intenção contam como tentativa
         # e seguem o fluxo normal (reformulação do anti-loop).
+        # V2.3.2 — afirmação curta sem dado novo ("isso", "sim sim",
+        # "é lá mesmo") logo depois de uma pergunta NÃO dispara a
+        # reformulação da mesma pergunta no turno seguinte (casos
+        # reais 12/12/2026: combinada horário+duração seguida de "Só
+        # pra anotar: que horas começa?"; confirmação do local seguida
+        # de repergunta de duração). Aguarda em silêncio; a pergunta
+        # continua pendente e o anti-loop não é consumido. Confirmação
+        # que resolveu algo (mês da data, candidato do Maps) já
+        # preencheu campo/flag e não cai aqui.
+        if est.get("ultima_pergunta") in ("horario", "duracao") \
+                and not msgs \
+                and _afirmacao_curta(texto) \
+                and est.get("etapa", 3) < 12 \
+                and est.get("ultima_pergunta_turno") is not None \
+                and est["ultima_pergunta_turno"] >= est.get("turno", 0) - 2 \
+                and (not est.get("campos_turno")
+                     or set(est.get("campos_turno") or []) <= {"data"}) \
+                and est.get("_confirmou_local_turno") != est.get("turno", 0) \
+                and not est.get("local_candidato"):
+            self.salvar()
+            return {"acao": "aguardar_cliente", "mensagens": [],
+                    "estado": est}
         _pergunta_pendente = est.get("ultima_pergunta")
         if _pergunta_pendente and not msgs \
                 and not re.search(
@@ -6359,9 +6707,12 @@ class Renata:
                     # e pergunta só o que falta ("Dia 14 agora de dezembro
                     # mesmo?"). Nunca consulta a agenda com mês ambíguo.
                     if (est.get("data_parcial") or {}).get("dia"):
+                        est["data_parcial"].setdefault(
+                            "mes_sugerido", agora.month)
                         msg_parcial = MSG_DATA_PARCIAL % (
                             est["data_parcial"]["dia"],
-                            _nome_mes(agora.month))
+                            _nome_mes(est["data_parcial"]["mes_sugerido"]))
+                        est["data_mes_perguntado_turno"] = est.get("turno", 0)
                         deve, msg = self._perguntar_campo(
                             est, "data", msg_parcial, msg_parcial)
                     else:
@@ -6503,6 +6854,24 @@ class Renata:
                                 (est.get("pendencias") or []) +
                                 ["estabelecimento — confirmar o espaço do "
                                  "evento (produtor)"]))
+                        elif _reg.get("motivo_sem_pesquisa") == "cidade_divergente":
+                            # V2.3.2 — só candidato(s) de outra cidade/UF:
+                            # nunca apresentar como confirmação simples.
+                            # Pede localização/endereço uma vez; sem
+                            # resposta, endereço pendente pro Alex.
+                            est["pendencias"] = list(dict.fromkeys(
+                                (est.get("pendencias") or []) +
+                                ["estabelecimento — confirmar o espaço do "
+                                 "evento (produtor)",
+                                 "endereço do local — pendente (produtor)"]))
+                            if not est.get("local_divergente_perguntado"):
+                                est["local_divergente_perguntado"] = True
+                                est["endereco_perguntado"] = True
+                                msgs.append(MSG_LOCAL_NAO_ENCONTRADO)
+                                est["status"] = "03"
+                                self.salvar()
+                                return {"acao": "pedir_localizacao",
+                                        "mensagens": msgs, "estado": est}
                     if _falta_localizacao(est):
                         reform = (
                             "Só pra confirmar, o evento é no %s — em qual "
@@ -6555,6 +6924,24 @@ class Renata:
                             est["status"] = "03"
                             self.salvar()
                             return {"acao": "confirmar_local",
+                                    "mensagens": msgs, "estado": est}
+                    elif _reg.get("motivo_sem_pesquisa") == "cidade_divergente":
+                        # V2.3.2 — região só achada em outra cidade/UF:
+                        # não apresentar; pedir localização uma vez e
+                        # deixar o endereço pendente pro Alex.
+                        est["pendencias"] = list(dict.fromkeys(
+                            (est.get("pendencias") or []) +
+                            ["estabelecimento dentro da região %s — "
+                             "confirmar o espaço do evento (produtor)"
+                             % est.get("local_regiao"),
+                             "endereço do local — pendente (produtor)"]))
+                        if not est.get("local_divergente_perguntado"):
+                            est["local_divergente_perguntado"] = True
+                            est["endereco_perguntado"] = True
+                            msgs.append(MSG_LOCAL_NAO_ENCONTRADO)
+                            est["status"] = "03"
+                            self.salvar()
+                            return {"acao": "pedir_localizacao",
                                     "mensagens": msgs, "estado": est}
                 elif est.get("local_regiao") \
                         and est.get("local_regiao_validada") \
@@ -6765,6 +7152,20 @@ class Renata:
                 # já termina com a passagem ao Alex. Sem anunciar que
                 # vai encaminhar, encaminhar e explicar de novo quem
                 # assume (eram 3 mensagens redundantes). Depois, silêncio.
+                # V2.3.2 — data consolidada tarde (mês confirmado depois
+                # da etapa da agenda): consulta agora, em silêncio, com
+                # a data completa — nunca com data parcial/ambígua.
+                if est.get("data") and not est.get("data_indefinida") \
+                        and est.get("situacao_agenda") is None:
+                    momento = ("intervalo" if est.get("horario")
+                               and est.get("duracao") else "preliminar")
+                    resultado = self._consultar(
+                        est["data"], horario=est.get("horario"),
+                        duracao_horas=_duracao_horas(est.get("duracao")),
+                        momento=momento, est=est)
+                    self._aplicar_resultado_agenda(
+                        est, msgs, resultado, silencioso=True)
+                    est["agenda_deferida"] = False
                 ficha_chat = gerar_resumo(est)
                 est["ficha_chat"] = ficha_chat
                 # V2.2.4 — VERIFICAÇÃO AUTOMÁTICA do resumo antes de gerar:

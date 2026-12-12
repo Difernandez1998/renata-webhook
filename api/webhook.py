@@ -14,8 +14,10 @@ Segurança / modos:
   - DRY_RUN=True (padrão): processa tudo, mas NÃO envia nada pela API.
     As respostas que seriam enviadas vão para o log (dry_run.log).
     Ative DRY_RUN=False só com autorização expressa do Adilson.
-  - MODO_TESTE=True (padrão): só responde à conta pessoal do Adilson
-    (+55 81 8477-5072). Qualquer outro remetente é ignorado (logado).
+  - MODO_TESTE=True (padrão): só responde aos números da allowlist de
+    teste (env RENATA_TESTE_ALLOWLIST). Qualquer outro remetente é
+    ignorado (logado com número mascarado). Fail closed: allowlist
+    ausente/vazia/inválida/placeholder = ninguém é atendido.
     Ative MODO_TESTE=False só com autorização expressa do Adilson.
   - Assinatura X-Hub-Signature-256 validada (HMAC-SHA256 com o app secret)
     sempre que o app_secret estiver configurado.
@@ -75,7 +77,7 @@ PADRAO = {
     "port": 8793,
     "dry_run": True,               # True = não envia nada pela API
     "modo_teste": True,            # True = só responde ao allowlist
-    "teste_allowlist": [],  # allowlist vem de RENATA_TESTE_ALLOWLIST no Render
+    "teste_allowlist": [],  # fail closed: allowlist real vem da env RENATA_TESTE_ALLOWLIST; vazia = ninguém atendido
     "estado_dir": os.path.join(BASE_DIR, "estado"),
     "audio_dir": os.path.join(BASE_DIR, "audio"),
     "log_dir": os.path.join(BASE_DIR, "logs"),
@@ -99,7 +101,7 @@ MSG_AUDIO_TEXTO = (
 LIMITE_TEXTO = 4096
 
 # Versão do webhook (exposta em /health, /metrics e /painel).
-VERSAO = "2.3.1-v2.3.1"
+VERSAO = "2.3.2-v2.3.2"
 
 # Páginas públicas exigidas pela Meta para publicar o app (Política de
 # Privacidade e Exclusão de Dados). Servidas pelo próprio webhook em
@@ -177,8 +179,62 @@ ENV_MAP = {
 
 
 # ---------------------------------------------------------------------------
-# Configuração
+# Configuração — FAIL CLOSED (ressalva do marketing 12/12/2026, item 3.1):
+# configuração ausente, vazia, inválida ou placeholder NUNCA libera
+# atendimento irrestrito. modo_teste/dry_run só desligam com valor
+# falso EXPLÍCITO e reconhecido; qualquer outra coisa (vazio, lixo,
+# ausente) mantém a proteção ligada. Allowlist: cada entrada é
+# normalizada para dígitos; placeholder, número repetido ou formato
+# inválido invalida a lista INTEIRA (ninguém é atendido) — nunca
+# "atende todo mundo" por erro de configuração.
 # ---------------------------------------------------------------------------
+_PLACEHOLDERS_ALLOWLIST = {"5500000000000"}
+_FALSOS_EXPLICITOS = {"0", "false", "nao", "não", "no", "off"}
+
+
+def _bool_fail_closed(valor):
+    """True (proteção ligada) salvo falso explícito reconhecido."""
+    if isinstance(valor, bool):
+        return valor
+    if isinstance(valor, str):
+        return valor.strip().lower() not in _FALSOS_EXPLICITOS
+    return True
+
+
+def _sanitizar_allowlist(valor):
+    """Normaliza e valida a allowlist. Devolve lista de wa_id (só
+    dígitos) ou [] — vazia significa NINGUÉM atendido em modo teste.
+    Uma única entrada inválida/placeholder invalida a lista inteira."""
+    if isinstance(valor, str):
+        itens = [n.strip() for n in valor.split(",") if n.strip()]
+    elif isinstance(valor, (list, tuple)):
+        itens = [str(n).strip() for n in valor if str(n).strip()]
+    else:
+        return []
+    normalizados = []
+    for item in itens:
+        digitos = re.sub(r"\D", "", item)
+        if (not re.fullmatch(r"\d{10,15}", digitos)
+                or digitos in _PLACEHOLDERS_ALLOWLIST
+                or len(set(digitos)) == 1):
+            return []
+        normalizados.append(digitos)
+    return list(dict.fromkeys(normalizados))
+
+
+def _mascarar_numero(numero):
+    """Número para log sem expor o telefone inteiro (só últimos 4)."""
+    digitos = re.sub(r"\D", "", str(numero or ""))
+    return "***%s" % digitos[-4:] if len(digitos) >= 4 else "***"
+
+
+def _autorizado(cfg, remetente):
+    """True só se o remetente (normalizado p/ dígitos) está na
+    allowlist sanitizada. Allowlist vazia = ninguém autorizado."""
+    digitos = re.sub(r"\D", "", str(remetente or ""))
+    return bool(digitos) and digitos in (cfg.get("teste_allowlist") or [])
+
+
 def carregar_config(caminho=None):
     cfg = dict(PADRAO)
     caminho = caminho or os.path.join(BASE_DIR, "config.json")
@@ -192,15 +248,16 @@ def carregar_config(caminho=None):
         if env in os.environ:
             valor = os.environ[env]
             if chave in ("dry_run", "modo_teste"):
-                valor = valor.strip().lower() in ("1", "true", "sim", "yes")
+                valor = _bool_fail_closed(valor)
             elif chave == "port":
                 valor = int(valor)
             elif chave == "agrupamento_segundos":
                 valor = float(valor)
             cfg[chave] = valor
-    # Lista de allowlist pode vir como string separada por vírgula.
-    if isinstance(cfg.get("teste_allowlist"), str):
-        cfg["teste_allowlist"] = [n.strip() for n in cfg["teste_allowlist"].split(",") if n.strip()]
+    # Fail closed também para valores vindos do config.json.
+    cfg["dry_run"] = _bool_fail_closed(cfg.get("dry_run"))
+    cfg["modo_teste"] = _bool_fail_closed(cfg.get("modo_teste"))
+    cfg["teste_allowlist"] = _sanitizar_allowlist(cfg.get("teste_allowlist"))
     return cfg
 
 
@@ -270,14 +327,14 @@ class Enviador:
 
     def _enviar_uma_parte(self, destinatario, texto):
         if self.cfg["dry_run"]:
-            linha = "[DRY_RUN] para %s: %s" % (destinatario, texto.replace("\n", " | ")[:300])
+            linha = "[DRY_RUN] para %s: %s" % (_mascarar_numero(destinatario), texto.replace("\n", " | ")[:300])
             self.log.info(linha)
             with open(self.dry_log, "a", encoding="utf-8") as fh:
                 fh.write("%s %s\n" % (datetime.now().isoformat(), linha))
             self._contar("enviadas")
             return "dry-run-%d" % int(time.time() * 1000)
         if not self.cfg.get("access_token") or not self.cfg.get("phone_number_id"):
-            self.log.error("Sem access_token/phone_number_id — mensagem NÃO enviada para %s", destinatario)
+            self.log.error("Sem access_token/phone_number_id — mensagem NÃO enviada para %s", _mascarar_numero(destinatario))
             self._contar("erros_envio")
             return None
         corpo = {
@@ -295,44 +352,44 @@ class Enviador:
                     json=corpo, timeout=30)
             except requests.RequestException as exc:
                 self.log.warning("Envio para %s: tentativa %d/%d falhou "
-                                 "(rede: %s).", destinatario, tentativa,
+                                 "(rede: %s).", _mascarar_numero(destinatario), tentativa,
                                  max_tentativas, exc)
                 if tentativa < max_tentativas:
                     time.sleep(self.ESPERAS_RETENTATIVA[tentativa - 1])
                     continue
                 self.log.error("Envio para %s desistiu após %d tentativas (rede).",
-                               destinatario, max_tentativas)
+                               _mascarar_numero(destinatario), max_tentativas)
                 self._contar("erros_envio")
                 return None
             if resp.status_code in (200, 201):
                 mid = (resp.json().get("messages") or [{}])[0].get("id")
-                self.log.info("Enviado para %s (id %s)", destinatario, mid)
+                self.log.info("Enviado para %s (id %s)", _mascarar_numero(destinatario), mid)
                 self._contar("enviadas")
                 return mid
             if self._eh_erro_token(resp):
                 erro = "HTTP %s: %s" % (resp.status_code, resp.text[:300])
                 self.log.error("Token inválido ao enviar para %s (%s) — sem "
                                "retentativa; alerta de token registrado.",
-                               destinatario, erro)
+                               _mascarar_numero(destinatario), erro)
                 if self._on_token_invalido:
                     self._on_token_invalido(erro)
                 self._contar("erros_envio")
                 return None
             if resp.status_code >= 500:
                 self.log.warning("Envio para %s: tentativa %d/%d falhou "
-                                 "(HTTP %s transitório).", destinatario,
+                                 "(HTTP %s transitório).", _mascarar_numero(destinatario),
                                  tentativa, max_tentativas, resp.status_code)
                 if tentativa < max_tentativas:
                     time.sleep(self.ESPERAS_RETENTATIVA[tentativa - 1])
                     continue
                 self.log.error("Envio para %s desistiu após %d tentativas "
-                               "(HTTP %s).", destinatario, max_tentativas,
+                               "(HTTP %s).", _mascarar_numero(destinatario), max_tentativas,
                                resp.status_code)
                 self._contar("erros_envio")
                 return None
             # Erro 4xx definitivo: não retentar.
             self.log.error("Meta recusou o envio para %s (HTTP %s): %s",
-                           destinatario, resp.status_code, resp.text[:500])
+                           _mascarar_numero(destinatario), resp.status_code, resp.text[:500])
             # 131047 / 131030 = fora da janela de 24h: só template resolve.
             if "131047" in resp.text or "131030" in resp.text:
                 self.log.warning("Fora da janela de 24h — essa resposta precisa de "
@@ -402,6 +459,16 @@ def transcrever_audio(caminho):
 # ---------------------------------------------------------------------------
 class Nucleo:
     def __init__(self, cfg, log):
+        # Fail closed (ressalva do marketing 12/12/2026): mesmo que a
+        # cfg venha de outro caminho que não carregar_config, as
+        # proteções são normalizadas aqui — allowlist inválida vira
+        # vazia (ninguém atendido) e modo_teste/dry_run só desligam
+        # com falso explícito.
+        cfg = dict(cfg)
+        cfg["modo_teste"] = _bool_fail_closed(cfg.get("modo_teste"))
+        cfg["dry_run"] = _bool_fail_closed(cfg.get("dry_run"))
+        cfg["teste_allowlist"] = _sanitizar_allowlist(
+            cfg.get("teste_allowlist"))
         self.cfg = cfg
         self.log = log
         self._inicio = time.monotonic()  # para o uptime do /health
@@ -547,6 +614,11 @@ class Nucleo:
             "versao": VERSAO,
             "dry_run": self.cfg["dry_run"],
             "modo_teste": self.cfg["modo_teste"],
+            # Só a QUANTIDADE de números autorizados (nunca os
+            # números): permite conferir a allowlist efetiva em
+            # produção sem expô-la (ressalva do marketing 12/12/2026).
+            "allowlist_tamanho": len(self.cfg.get("teste_allowlist")
+                                     or []),
             "ativacao_em": (self.renata.ativacao_em.isoformat()
                             if self.renata and self.renata.ativacao_em else None),
             "uptime_segundos": int(time.monotonic() - self._inicio),
@@ -732,20 +804,20 @@ class Nucleo:
         # processada se a Meta reenviá-la depois de desligado.
         if self.kill_switch_ativo():
             self.log.warning("kill-switch ativo — mensagem registrada, não "
-                             "processada (%s de %s).", mid, remetente)
+                             "processada (%s de %s).", mid, _mascarar_numero(remetente))
             self._contar("ignoradas")
             return
         # Estado indisponível (Tarefa 4): recusar em vez de atender com
         # estado vazio e perder o histórico.
         if not self.estado_ok:
             self.log.error("estado_dir indisponível — mensagem NÃO processada "
-                           "(%s de %s).", mid, remetente)
+                           "(%s de %s).", mid, _mascarar_numero(remetente))
             self._contar("ignoradas")
             return
         lock = self._lock_contato(remetente)
         if not lock.acquire(blocking=False):
             self.log.info("Mensagem de %s aguardando o lock do contato (%s).",
-                          remetente, mid)
+                          _mascarar_numero(remetente), mid)
             lock.acquire()
         try:
             self._processar_mensagem_trancada(msg)
@@ -774,15 +846,16 @@ class Nucleo:
         self._dedupe[mid] = time.time()
         self._salvar_dedupe()
 
-        # Modo de teste: só a conta pessoal do Adilson.
-        if self.cfg["modo_teste"] and remetente not in self.cfg["teste_allowlist"]:
-            self.log.info("Fora do allowlist de teste, ignorado: %s (%s).", remetente, mid)
+        # Modo de teste: só números da allowlist (fail closed).
+        if self.cfg["modo_teste"] and not _autorizado(self.cfg, remetente):
+            self.log.info("Fora do allowlist de teste, ignorado: %s (%s).",
+                          _mascarar_numero(remetente), mid)
             self._contar("ignoradas")
             return
 
         if tipo == "text":
             texto = (msg.get("text") or {}).get("body", "")
-            self.log.info("Texto de %s: %s", remetente, texto[:200])
+            self.log.info("Texto de %s: %s", _mascarar_numero(remetente), texto[:200])
             # RENATA V2.3 — contexto de citação: a Meta manda o id da
             # mensagem citada; o texto é resolvido do mapa de enviadas.
             citacao = None
@@ -819,21 +892,21 @@ class Nucleo:
             caminho = baixar_midia(self.cfg, self.log, media_id, mid) if media_id else None
             transcricao = transcrever_audio(caminho) if caminho else None
             if transcricao:
-                self.log.info("Áudio transcrito de %s: %s", remetente, transcricao[:200])
+                self.log.info("Áudio transcrito de %s: %s", _mascarar_numero(remetente), transcricao[:200])
                 resultado = self.renata.processar(remetente, mid, transcricao, agora=agora)
                 self._enviar_resultado(remetente, resultado)
                 self._contar_resultado(resultado)
             else:
                 # Sem transcrição: pede o conteúdo por escrito (não inventa).
                 self.log.info("Áudio de %s sem transcrição (id %s) — fallback por texto.",
-                              remetente, mid)
+                              _mascarar_numero(remetente), mid)
                 self.enviador.enviar_texto(remetente, MSG_AUDIO_TEXTO)
                 self._contar("processadas")
         else:
             # Imagem, vídeo, documento, figurinha, localização etc.: o fluxo
             # da Renata é por texto; registra e não responde (não inventa).
             self.log.info("Tipo '%s' de %s ignorado (id %s) — fluxo é por texto.",
-                          tipo, remetente, mid)
+                          tipo, _mascarar_numero(remetente), mid)
             self._contar("ignoradas")
 
     def _contar_resultado(self, resultado):
@@ -854,17 +927,17 @@ class Nucleo:
         # não só antes do processamento.
         if mensagens and self.kill_switch_ativo():
             self.log.warning("kill-switch ativo — envio suprimido para "
-                             "%s.", remetente)
+                             "%s.", _mascarar_numero(remetente))
             self._contar("ignoradas")
             return
         if mensagens and self.cfg["modo_teste"] \
-                and remetente not in self.cfg["teste_allowlist"]:
+                and not _autorizado(self.cfg, remetente):
             self.log.warning("Fora do allowlist — envio suprimido para "
-                             "%s.", remetente)
+                             "%s.", _mascarar_numero(remetente))
             self._contar("ignoradas")
             return
         self.log.info("Renata -> %s: ação=%s, %d mensagem(ns).",
-                      remetente, acao, len(mensagens))
+                      _mascarar_numero(remetente), acao, len(mensagens))
         for texto in mensagens:
             ids = self.enviador.enviar_texto(remetente, texto) or []
             for mid_enviado in ids:
@@ -886,7 +959,7 @@ class Nucleo:
         estado = resultado.get("estado") or {}
         if estado.get("ficha"):
             self.log.info("Ficha interna registrada para %s (status %s).",
-                          remetente, estado.get("status"))
+                          _mascarar_numero(remetente), estado.get("status"))
 
     # -- follow-ups (só registra; envio exige template aprovado) ------------
     def _loop_followups(self):
@@ -900,7 +973,7 @@ class Nucleo:
                     self.log.warning(
                         "Follow-up devido para %s (%s) — NÃO enviado: fora da "
                         "janela de 24h, exige template aprovado: %s",
-                        item.get("contato"), item.get("followup"),
+                        _mascarar_numero(item.get("contato")), item.get("followup"),
                         (item.get("mensagem") or "")[:120])
             except Exception as exc:
                 self.log.exception("Erro na checagem de follow-ups: %s", exc)
@@ -1097,7 +1170,9 @@ def main():
     if cfg["dry_run"]:
         log.warning("DRY_RUN ativo: nenhuma mensagem será enviada pela API.")
     if cfg["modo_teste"]:
-        log.info("MODO_TESTE ativo: só responde a %s", cfg["teste_allowlist"])
+        log.info("MODO_TESTE ativo: %d número(s) autorizado(s) na "
+                 "allowlist (números não logados).",
+                 len(cfg["teste_allowlist"]))
     if not cfg.get("verify_token"):
         log.error("Sem verify_token configurado — a verificação da Meta vai falhar.")
     if not cfg.get("access_token") or not cfg.get("phone_number_id"):

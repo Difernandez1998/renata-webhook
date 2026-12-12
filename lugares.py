@@ -111,14 +111,29 @@ def _normalizar_lugar(lugar):
         return None
     componentes = lugar.get("addressComponents") or []
     cidade = _extrair_componente(componentes, ("locality",))
+    if not cidade:
+        cidade = _extrair_componente(
+            componentes, ("administrative_area_level_2",))
     bairro = _extrair_componente(
         componentes, ("sublocality", "sublocality_level_1")
     )
+    # V2.3.2 — UF do resultado (trava geográfica): sem ela, um
+    # candidato de outro estado (Muro Alto Eventos em Quatro Barras-PR
+    # para cliente de Ipojuca-PE, caso real 12/12/2026) era apresentado
+    # como confirmação simples. shortText é a sigla ("PR", "PE").
+    uf = None
+    for componente in componentes:
+        if "administrative_area_level_1" in (componente.get("types") or []):
+            uf = (componente.get("shortText")
+                  or componente.get("shortName") or "").strip().upper() \
+                or None
+            break
     return {
         "nome": nome,
         "endereco": endereco,
         "cidade": cidade,
         "bairro": bairro,
+        "uf": uf,
         "place_id": lugar.get("id") or None,
     }
 

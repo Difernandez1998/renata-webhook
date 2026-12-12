@@ -168,7 +168,11 @@ SYSTEM_PROMPT = (
     "da mensagem que sustenta cada campo preenchido), "
     "correcao_explicita (true quando o cliente está corrigindo um dado "
     "já informado antes, ex.: 'na verdade é dia 02/01'). Regras: nunca "
-    "invente valores, datas ou locais; nunca transforme um horário em "
+    "invente valores, datas ou locais; todo campo precisa de origem "
+    "identificável na mensagem (declarado ou confirmado pelo cliente); "
+    "número de horário/término nunca vira público nem integrantes "
+    "('terminar umas 10' é término, não 10 pessoas); público só com "
+    "evidência de pessoas/convidados; nunca transforme um horário em "
     "público nem um número de horário em duração; se não tiver certeza, "
     "omita o campo. Referência ao passado NÃO é dado do evento: "
     "'conheci vocês sábado no evento que fizeram' não informa a data do "
@@ -677,9 +681,14 @@ def _tokens(texto):
     return re.findall(r"[a-z0-9]+", _norm(texto))
 
 
-def _suporte_textual(campo, valor, texto_atual, citacao):
+def _suporte_textual(campo, valor, texto_atual, citacao, contexto=None):
     """True quando a mensagem atual (ou a citada) sustenta o valor
-    proposto. É a barreira anti-invenção da validação central."""
+    proposto. É a barreira anti-invenção da validação central.
+    V2.3.2 (parecer do marketing 12/12/2026): todo campo precisa de
+    origem identificável — número solto não sustenta campo numérico
+    sem evidência semântica do que ele conta (pessoas, integrantes,
+    horas de duração). Resposta à pergunta do próprio campo também é
+    origem (contexto)."""
     corpus = _norm(texto_atual) + " " + _norm(citacao)
     tokens = set(_tokens(corpus))
     if campo == "data":
@@ -712,20 +721,74 @@ def _suporte_textual(campo, valor, texto_atual, citacao):
         numeros = set(re.findall(r"\d+", corpus))
         return str(h) in numeros or str(h - 12) in numeros \
             or str(h + 12) in numeros
+    _perguntas_ctx = set()
+    if contexto:
+        if contexto.get("ultima_pergunta"):
+            _perguntas_ctx.add(contexto["ultima_pergunta"])
+        _perguntas_ctx.update(contexto.get("perguntas_combinadas") or [])
     if campo == "publico":
-        return str(valor) in set(re.findall(r"\d+", corpus))
+        # "terminar umas 10" NÃO sustenta público 10 (caso real
+        # 12/12/2026): exige evidência de pessoas/convidados ou ser
+        # resposta à pergunta de público.
+        if str(valor) not in set(re.findall(r"\d+", corpus)):
+            return False
+        return bool(tokens & {"pessoas", "convidados", "gente",
+                              "publico", "galera"}) \
+            or "publico" in _perguntas_ctx
     if campo == "integrantes":
-        if str(valor) in set(re.findall(r"\d+", corpus)):
+        if str(valor) in set(re.findall(r"\d+", corpus)) and (
+                tokens & {"integrantes", "integrante", "musicos",
+                          "musico", "banda", "formacao", "trio",
+                          "quarteto"}
+                or "integrantes" in _perguntas_ctx):
             return True
         # "banda reduzida/compacta/mínimo possível" sustenta 3;
         # "banda completa" sustenta a preferência (sem nº exato, o
-        # código não presume integrantes a partir dela).
+        # código não presume integrantes a partir dela). "trio"/
+        # "quarteto" sustentam 3/4 (mesma evidência que o fallback
+        # determinístico aceita — nenhuma camada mais permissiva).
+        if valor == 3 and "trio" in tokens:
+            return True
+        if valor == 4 and "quarteto" in tokens:
+            return True
+        # Mesmas classes de evidência de preferência reduzida que o
+        # fallback determinístico reconhece (nenhuma camada mais
+        # permissiva que a outra).
+        if valor == 3 and re.search(
+                r"\bnao quero tanta gente\b|\bmenor formacao\b",
+                corpus):
+            return True
         return valor == 3 and bool(tokens & {
-            "compacta", "compacto", "reduzida", "reduzido", "minimo",
-            "minima", "reeuzida", "enxuta", "enxuto"})
+            "compacta", "compacto", "compactada", "compactado",
+            "reduzida", "reduzido", "minimo", "minima", "reeuzida",
+            "enxuta", "enxuto", "enxutinha"})
     if campo == "duracao":
         m = re.search(r"(\d+)", str(valor))
-        return bool(m) and m.group(1) in set(re.findall(r"\d+", corpus))
+        if not m:
+            return False
+        # Cálculo objetivo também é origem: início+término ditos
+        # ("começar umas 8 e terminar umas 10" sustenta 2h) ou
+        # intervalo explícito ("de 10 da manhã até meio dia" = 2h).
+        if re.search(r"\b(comec\w*|inicia\w*)\b", corpus) and \
+                re.search(r"\b(termin\w*|acab\w*)\b", corpus):
+            return True
+        if re.search(r"\b(de|das|do)\s+\d{1,2}\b[^.!?]{0,30}"
+                     r"\b(ate|as|ao)\s+(\d{1,2}|meio dia|meia noite)\b",
+                     corpus):
+            return True
+        if m.group(1) not in set(re.findall(r"\d+", corpus)):
+            return False
+        # Variante ortográfica de "horas" ("2 goras", teste ao vivo
+        # 11/12) é a mesma evidência que o fallback aceita.
+        _variante_hora = any(
+            re.fullmatch(r"[a-z]oras?", tok) and tok not in (
+                "agora", "embora")
+            for tok in tokens)
+        return bool(tokens & {"hora", "horas", "h", "show", "duracao",
+                              "horinhas", "horinha"}) \
+            or _variante_hora \
+            or "duracao" in _perguntas_ctx \
+            or "horario" in _perguntas_ctx
     if campo in ("estilos", "instrumentos_adicionais"):
         # Diminutivo/gíria sustenta o estilo ("forrozin", "breguinha").
         def _sustenta(v):
@@ -891,7 +954,8 @@ def validar_central(proposta, texto, contexto=None, estado=None,
                 # Dado explicitamente dito nesta mensagem continua
                 # válido; dado só recuperado do histórico, não.
                 if campo in _CAMPOS_EVIDENCIA and _suporte_textual(
-                        campo, proposta[campo], texto, ""):
+                        campo, proposta[campo], texto, "",
+                        contexto=contexto):
                     continue
                 rejeitados[campo] = "confirmacao_sem_alvo"
                 proposta.pop(campo, None)
@@ -918,7 +982,7 @@ def validar_central(proposta, texto, contexto=None, estado=None,
             repeticoes.append(campo)
             continue
         if campo in _CAMPOS_EVIDENCIA and not _suporte_textual(
-                campo, valor, texto, citacao):
+                campo, valor, texto, citacao, contexto=contexto):
             if not _complemento_ano(campo, valor):
                 rejeitados[campo] = "sem_evidencia_textual"
                 continue
@@ -1100,6 +1164,16 @@ def mesclar_prioridade(info_det, proposta_aceita, texto,
         if not _lacuna_forte(campo, valor, texto, info_det=info_det,
                              proposta=proposta_aceita,
                              contexto=contexto, estado=estado):
+            continue
+        # Ressalva do marketing 12/12/2026 (fallback conservador):
+        # lacuna numérica sensível do determinístico passa pela MESMA
+        # barreira de evidência do Luna — o fallback nunca grava com
+        # permissão maior que o modelo.
+        if campo in ("publico", "integrantes", "duracao") and \
+                not _suporte_textual(
+                    campo, valor, texto,
+                    (contexto or {}).get("mensagem_citada") or "",
+                    contexto=contexto):
             continue
         info[campo] = valor
         campos_fallback.append(campo)
