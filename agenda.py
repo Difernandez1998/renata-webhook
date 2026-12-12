@@ -250,9 +250,8 @@ def avaliar_disponibilidade(data, eventos, agenda_ok, horario=None,
         return {
             "situacao": AGENDA_INDISPONIVEL,
             "mensagem": (
-                "Não consegui consultar a agenda agora — nossa produção "
-                "avalia a disponibilidade junto com a proposta. Vamos "
-                "continuar com as informações do seu evento?"),
+                "Anotado, meu amigo! 😊 Bora seguir com as infos do "
+                "evento?"),
             "eventos": [],
             "conflito": None,
         }
@@ -261,8 +260,8 @@ def avaliar_disponibilidade(data, eventos, agenda_ok, horario=None,
         return {
             "situacao": SEM_CONFLITO_IDENTIFICADO,
             "mensagem": (
-                "Inicialmente, não identifiquei nenhum compromisso nessa "
-                "data. Vamos continuar com as informações do seu evento?"),
+                "Boa! 😊 Por enquanto não vi compromisso nessa data. "
+                "Bora seguir?"),
             "eventos": [],
             "conflito": None,
         }
@@ -281,11 +280,8 @@ def avaliar_disponibilidade(data, eventos, agenda_ok, horario=None,
         return {
             "situacao": POSSIVEL_CONFLITO_LOGISTICO,
             "mensagem": (
-                "Temos um compromisso registrado nessa data, mas dependendo "
-                "do horário e do local, pode ser possível encaixar mais uma "
-                "apresentação. Que horas você imagina começar o show, e "
-                "quanto tempo de duração? Nossa produção avalia essa "
-                "possibilidade junto com a proposta."),
+                "Nessa data já temos um compromisso, meu amigo. Mas "
+                "dependendo do horário e do local, dá pra encaixar! 😊"),
             "eventos": eventos,
             "conflito": desc,
         }
@@ -295,10 +291,8 @@ def avaliar_disponibilidade(data, eventos, agenda_ok, horario=None,
         return {
             "situacao": DADOS_INSUFICIENTES,
             "mensagem": (
-                "Não consegui avaliar essa data com as informações "
-                "informadas. Pode me confirmar a data, o horário de início "
-                "e a duração do show? Nossa produção avalia a "
-                "disponibilidade junto com a proposta."),
+                "Me confirma a data, o horário e a duração, meu amigo? "
+                "A produção avalia certinho 😊"),
             "eventos": eventos,
             "conflito": None,
         }
@@ -316,10 +310,8 @@ def avaliar_disponibilidade(data, eventos, agenda_ok, horario=None,
             return {
                 "situacao": DADOS_INSUFICIENTES,
                 "mensagem": (
-                    "Não consegui avaliar essa data com as informações "
-                    "registradas na agenda. Nossa produção avalia a "
-                    "disponibilidade junto com a proposta — vamos continuar "
-                    "com as informações do seu evento?"),
+                    "Anotado! A produção avalia a disponibilidade "
+                    "certinho. Bora seguir? 😊"),
                 "eventos": eventos,
                 "conflito": desc,
             }
@@ -345,12 +337,8 @@ def avaliar_disponibilidade(data, eventos, agenda_ok, horario=None,
         return {
             "situacao": HORARIO_OCUPADO,
             "mensagem": (
-                "Nesse horário já temos um compromisso registrado (%s, "
-                "%s–%s). Pode ser outro horário nesse mesmo dia, ou outra "
-                "data? Nossa produção avalia as possibilidades junto com "
-                "a proposta." % (
-                    ocupado.get("titulo", "?"), ocupado.get("inicio", "?"),
-                    ocupado.get("fim", "?"))),
+                "Nesse horário já temos um compromisso, meu amigo. Pode "
+                "ser outro horário ou outra data? A produção avalia 😊"),
             "eventos": eventos,
             "conflito": desc,
         }
@@ -359,11 +347,8 @@ def avaliar_disponibilidade(data, eventos, agenda_ok, horario=None,
         return {
             "situacao": PENDENTE_PRODUCAO,
             "mensagem": (
-                "Temos um compromisso registrado nessa data e o intervalo "
-                "entre os horários é curto para montagem e deslocamento. "
-                "Nossa produção avalia se é possível encaixar mais uma "
-                "apresentação — vamos continuar com as informações do seu "
-                "evento?"),
+                "Nessa data o intervalo entre os shows fica apertado, "
+                "meu amigo. A produção avalia o encaixe — bora seguir? 😊"),
             "eventos": eventos,
             "conflito": desc,
         }
@@ -371,9 +356,8 @@ def avaliar_disponibilidade(data, eventos, agenda_ok, horario=None,
     return {
         "situacao": SEM_CONFLITO_IDENTIFICADO,
         "mensagem": (
-            "Inicialmente, não identifiquei conflito de horário nessa data "
-            "— há um compromisso registrado, mas em outro horário. Vamos "
-            "continuar com as informações do seu evento?"),
+            "Boa! 😊 Tem um compromisso nessa data, mas em outro "
+            "horário. Bora seguir?"),
         "eventos": eventos,
         "conflito": None,
     }

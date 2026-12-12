@@ -80,6 +80,10 @@ PADRAO = {
     "audio_dir": os.path.join(BASE_DIR, "audio"),
     "log_dir": os.path.join(BASE_DIR, "logs"),
     "followup_intervalo_min": 10,  # checagem de follow-ups (só registra; ver nota)
+    # RENATA V2.3 — agrupamento de mensagens (P0): janela de 3s juntando
+    # mensagens consecutivas do cliente antes de processar (corrige a
+    # pergunta duplicada de "forro e braga"+"brega"). 0 desliga.
+    "agrupamento_segundos": 3,
 }
 
 # Mensagem de fallback para áudio (sem transcrição disponível nesta versão).
@@ -87,15 +91,15 @@ PADRAO = {
 # Texto APROVADO pelo marketing (11/12/2026) — o mesmo de
 # renata.py::MSG_AUDIO_TEXTO / msg_midia("audio").
 MSG_AUDIO_TEXTO = (
-    "Recebi seu áudio! 😊 No momento ainda não consigo ouvir mensagens de "
-    "voz. Pode me contar por escrito?"
+    "Recebi teu áudio! 😊 Ainda não consigo ouvir por aqui, me conta "
+    "por escrito?"
 )
 
 # Limite de caracteres por mensagem de texto no WhatsApp.
 LIMITE_TEXTO = 4096
 
 # Versão do webhook (exposta em /health, /metrics e /painel).
-VERSAO = "2.2.5-v2.2.5"
+VERSAO = "2.3.0-v2.3"
 
 # Páginas públicas exigidas pela Meta para publicar o app (Política de
 # Privacidade e Exclusão de Dados). Servidas pelo próprio webhook em
@@ -168,6 +172,7 @@ ENV_MAP = {
     # e é apagado a cada reinício/sono/deploy. O caminho do SQLite em si
     # pode ser sobrescrito por RENATA_DB_PATH (lido por renata.py).
     "RENATA_ESTADO_DIR": "estado_dir",
+    "RENATA_AGRUPAMENTO_SEGUNDOS": "agrupamento_segundos",
 }
 
 
@@ -190,6 +195,8 @@ def carregar_config(caminho=None):
                 valor = valor.strip().lower() in ("1", "true", "sim", "yes")
             elif chave == "port":
                 valor = int(valor)
+            elif chave == "agrupamento_segundos":
+                valor = float(valor)
             cfg[chave] = valor
     # Lista de allowlist pode vir como string separada por vírgula.
     if isinstance(cfg.get("teste_allowlist"), str):
@@ -435,6 +442,12 @@ class Nucleo:
                 self.log.error("Não consegui criar a Renata (estado_dir=%s): "
                                "%s", cfg["estado_dir"], exc)
                 self.estado_ok = False
+        # RENATA V2.3 — agrupamento por contato + mapa wamid->texto das
+        # mensagens enviadas (resolver a mensagem citada, msg["context"]).
+        self._buffers = {}
+        self._timers = {}
+        self._buffer_lock = threading.Lock()
+        self._enviadas = {}
         self.fila = queue.Queue()
         self._dedupe_path = os.path.join(cfg["estado_dir"], ".processados_webhook.json")
         self._dedupe = self._carregar_dedupe()
@@ -552,6 +565,14 @@ class Nucleo:
             "db_configurado": bool(
                 os.environ.get("RENATA_DB_PATH")
                 or os.environ.get("RENATA_ESTADO_DIR")),
+            # RENATA V2.3 — contadores de chamadas ao Luna (total, ok,
+            # vazia, falha) + fase: fim da falha silenciosa também no
+            # monitoramento.
+            "llm": (self.renata.contadores_llm()
+                    if self.renata is not None else
+                    {"total": 0, "ok": 0, "vazia": 0, "falha": 0}),
+            "llm_fase": ((getattr(self.renata, "llm_config", None)
+                          or {}).get("fase") if self.renata else None),
         }
 
     # -- lock por contato (Tarefa 1) ----------------------------------------
@@ -612,8 +633,59 @@ class Nucleo:
         self.fila.put(evento)
 
     def parar(self):
+        with self._buffer_lock:
+            timers = list(self._timers.values())
+            self._timers.clear()
+            pendentes = list(self._buffers.keys())
+        for t in timers:
+            t.cancel()
+        for remetente in pendentes:
+            self._descarregar_buffer(remetente)
         self._parar.set()
         self.fila.put(None)
+
+    # -- agrupamento de mensagens (V2.3, P0) -------------------------------
+    def _agrupar_texto(self, remetente, mid, texto, agora, citacao):
+        """Janela de 3s: mensagens consecutivas do mesmo cliente viram
+        UMA só antes de processar. Cada mensagem nova reinicia o timer."""
+        janela = float(self.cfg.get("agrupamento_segundos") or 0)
+        if janela <= 0:
+            resultado = self.renata.processar(
+                remetente, mid, texto, agora=agora, citacao=citacao)
+            self._enviar_resultado(remetente, resultado)
+            self._contar_resultado(resultado)
+            return
+        with self._buffer_lock:
+            self._buffers.setdefault(remetente, []).append(
+                {"mid": mid, "texto": texto, "agora": agora,
+                 "citacao": citacao})
+            antigo = self._timers.pop(remetente, None)
+            if antigo is not None:
+                antigo.cancel()
+            timer = threading.Timer(janela, self._descarregar_buffer,
+                                    args=(remetente,))
+            timer.daemon = True
+            self._timers[remetente] = timer
+            timer.start()
+
+    def _descarregar_buffer(self, remetente):
+        with self._buffer_lock:
+            itens = self._buffers.pop(remetente, [])
+            self._timers.pop(remetente, None)
+        if not itens or self.renata is None:
+            return
+        texto = "\n".join(i["texto"] for i in itens)
+        citacao = None
+        for i in itens:
+            if i.get("citacao"):
+                citacao = i["citacao"]
+        lock = self._lock_contato(remetente)
+        with lock:
+            resultado = self.renata.processar(
+                remetente, itens[-1]["mid"], texto,
+                agora=itens[-1]["agora"], citacao=citacao)
+            self._enviar_resultado(remetente, resultado)
+            self._contar_resultado(resultado)
 
     # -- loop principal ------------------------------------------------------
     def _trabalhar(self):
@@ -636,7 +708,17 @@ class Nucleo:
         # Ecos do aplicativo (Coexistência espelha o que o Alex manda pelo app):
         # não são mensagens de cliente — ignorar.
         for eco in evento.get("smb_message_echoes", []) or []:
-            self.log.info("Eco do aplicativo ignorado (id %s).", eco.get("id"))
+            # RENATA V2.3 — eco = Alex/Adilson falando pelo app: confirma
+            # o recebimento do handoff e suspende a Renata na conversa.
+            destino = eco.get("to") or eco.get("recipient_id")
+            self.log.info("Eco do aplicativo (id %s, para %s).",
+                          eco.get("id"), destino)
+            if destino and self.renata is not None:
+                try:
+                    self.renata.registrar_atividade_humana(destino)
+                except Exception as exc:
+                    self.log.warning("Eco: falha ao registrar humano: %s",
+                                     exc)
         mensagens = evento.get("messages", []) or []
         for msg in mensagens:
             self._processar_mensagem(msg)
@@ -701,10 +783,38 @@ class Nucleo:
         if tipo == "text":
             texto = (msg.get("text") or {}).get("body", "")
             self.log.info("Texto de %s: %s", remetente, texto[:200])
-            resultado = self.renata.processar(remetente, mid, texto, agora=agora)
-            self._enviar_resultado(remetente, resultado)
-            self._contar_resultado(resultado)
-        elif tipo == "audio":
+            # RENATA V2.3 — contexto de citação: a Meta manda o id da
+            # mensagem citada; o texto é resolvido do mapa de enviadas.
+            citacao = None
+            contexto = msg.get("context") or {}
+            citado_id = contexto.get("id")
+            if citado_id:
+                citacao = {"id": citado_id,
+                           "texto": self._enviadas.get(citado_id)}
+            self._agrupar_texto(remetente, mid, texto, agora, citacao)
+            return
+        # Não-texto: descarrega o buffer de texto antes (ordem da conversa).
+        with self._buffer_lock:
+            tem_buffer = remetente in self._buffers
+        if tem_buffer:
+            # Já estamos sob o lock do contato: descarrega inline.
+            with self._buffer_lock:
+                itens = self._buffers.pop(remetente, [])
+                timer = self._timers.pop(remetente, None)
+            if timer is not None:
+                timer.cancel()
+            if itens:
+                texto_buf = "\n".join(i["texto"] for i in itens)
+                cit_buf = None
+                for i in itens:
+                    if i.get("citacao"):
+                        cit_buf = i["citacao"]
+                resultado = self.renata.processar(
+                    remetente, itens[-1]["mid"], texto_buf,
+                    agora=itens[-1]["agora"], citacao=cit_buf)
+                self._enviar_resultado(remetente, resultado)
+                self._contar_resultado(resultado)
+        if tipo == "audio":
             media_id = (msg.get("audio") or {}).get("id")
             caminho = baixar_midia(self.cfg, self.log, media_id, mid) if media_id else None
             transcricao = transcrever_audio(caminho) if caminho else None
@@ -742,7 +852,22 @@ class Nucleo:
         self.log.info("Renata -> %s: ação=%s, %d mensagem(ns).",
                       remetente, acao, len(mensagens))
         for texto in mensagens:
-            self.enviador.enviar_texto(remetente, texto)
+            ids = self.enviador.enviar_texto(remetente, texto) or []
+            for mid_enviado in ids:
+                if mid_enviado:
+                    self._enviadas[mid_enviado] = texto
+            if len(self._enviadas) > 500:
+                for chave in list(self._enviadas)[:250]:
+                    del self._enviadas[chave]
+            # RENATA V2.3 — falha de envio do handoff/resumo: registra
+            # pendência e NUNCA reativa a Renata automaticamente.
+            if acao == "encaminhar_produtor" and (
+                    not ids or any(i is None for i in ids)):
+                try:
+                    self.renata.registrar_falha_envio(
+                        remetente, "handoff/resumo")
+                except Exception:
+                    pass
         # A ficha interna completa fica registrada no estado (nunca no chat).
         estado = resultado.get("estado") or {}
         if estado.get("ficha"):
